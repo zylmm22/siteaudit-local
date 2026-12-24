@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# 本地运行数据（保留内置样例模板）
+data/records/*
+!data/records/.gitkeep
+data/images/*
+!data/images/.gitkeep
+data/exports/*
+!data/exports/.gitkeep
+data/certs/
+data/mobile_host.txt
+data/ai_settings.json
+
+# 本地 AI 助手工作记录（含内部审计笔记，不入库）
+.workbuddy-ai/
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store
+*.log
+
+# 误操作产生的空文件
+/(3

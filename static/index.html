@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light">
+  <title>Audit Local · 生产现场过程监督检查与整改闭环系统</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/css/base.css">
+  <link rel="stylesheet" href="/static/css/dashboard.css">
+  <link rel="stylesheet" href="/static/css/editor.css">
+  <link rel="stylesheet" href="/static/css/mobile-entry.css">
+  <link rel="stylesheet" href="/static/css/ai.css">
+  <link rel="stylesheet" href="/static/css/rectify.css">
+  <link rel="stylesheet" href="/static/css/responsive.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <div id="app" v-cloak>
+    <div class="mobile-topbar">
+      <button class="icon-btn" @click="sidebarOpen = true" aria-label="打开导航" :aria-expanded="sidebarOpen ? 'true' : 'false'" aria-controls="primary-nav"><sa-icon name="dashboard"></sa-icon></button>
+      <div class="mobile-brand"><span class="brand-seal small">审</span><span>SiteAudit <b>Local</b></span></div>
+      <span class="mobile-status-dot" title="本地离线运行"></span>
+    </div>
+
+    <aside class="sidebar" :class="{ open: sidebarOpen }">
+      <div class="brand">
+        <div class="brand-seal">审</div>
+        <div class="brand-copy">
+          <div class="brand-name">SiteAudit <span>Local</span></div>
+          <div class="brand-sub">现场检查 · 整改闭环</div>
+        </div>
+        <button class="icon-btn sidebar-close" @click="sidebarOpen = false" aria-label="关闭导航"><sa-icon name="x"></sa-icon></button>
+      </div>
+
+      <div class="nav-label">工作空间</div>
+      <nav class="nav" id="primary-nav" aria-label="主导航">
+        <button class="nav-item" :class="{ active: navActive === 'dashboard' }" :aria-current="navActive === 'dashboard' ? 'page' : null" @click="navigate('dashboard')">
+          <sa-icon name="dashboard"></sa-icon><span>检查工作台</span>
+          <span class="nav-dot" v-if="navActive === 'dashboard'"></span>
+        </button>
+        <button class="nav-item" :class="{ active: navActive === 'templates' }" :aria-current="navActive === 'templates' ? 'page' : null" @click="navigate('templates')">
+          <sa-icon name="template"></sa-icon><span>检查表模板</span>
+          <span class="nav-dot" v-if="navActive === 'templates'"></span>
+        </button>
+      </nav>
+
+      <div class="sidebar-spacer"></div>
+
+      <div class="offline-card">
+        <div class="offline-row"><span class="pulse-dot"></span><strong>本地离线运行</strong></div>
+        <p>模板、记录与照片全部保存在本机，不上传云端；手机仅在同一 Wi-Fi / 热点内通过 HTTPS 访问，断开外网仍可现场检查。</p>
+        <div class="offline-badges"><span><sa-icon name="wifi-off" :size="12"></sa-icon>零外网依赖</span><span><sa-icon name="shield" :size="12"></sa-icon>数据不出机</span></div>
+      </div>
+
+      <div class="sidebar-foot">
+        <div class="foot-line"><span>SiteAudit Local</span><span class="mono">v0.4.0</span></div>
+        <div class="foot-sub"> 检查 + 离线 PWA + 本地 AI + 整改闭环</div>
+      </div>
+    </aside>
+    <div class="sidebar-scrim" v-if="sidebarOpen" @click="sidebarOpen = false"></div>
+
+    <main class="main" id="main-content" tabindex="-1">
+      <dashboard v-if="view === 'dashboard'" :start-template-id="pendingTemplateId" :start-key="newModalKey"
+                 @open-record="openRecord" @open-templates="navigate('templates')" @new-modal-consumed="clearPendingTemplate"></dashboard>
+      <template-studio v-else-if="view === 'templates'" @new-record="startNewFromTemplate"></template-studio>
+      <record-editor v-else-if="view === 'editor' && editingRecordId" ref="editor" :record-id="editingRecordId"
+                     @back="exitEditor" @deleted="onDeleted"></record-editor>
+    </main>
+
+    <div class="toast-stack" aria-live="polite" aria-atomic="false">
+      <div v-for="t in toasts" :key="t.id" class="toast" :class="'toast-' + t.type">
+        <span class="toast-icon">
+          <sa-icon :name="t.type === 'success' ? 'check' : (t.type === 'error' ? 'alert-circle' : (t.type === 'warn' ? 'alert-triangle' : 'info'))" :size="17"></sa-icon>
+        </span>
+        <span class="toast-msg">{{ t.message }}</span>
+        <button class="toast-close" @click="dismissToast(t.id)" aria-label="关闭提示"><sa-icon name="x" :size="14"></sa-icon></button>
+      </div>
+    </div>
+  </div>
+
+  <noscript>
+    <div style="padding:40px;font-family:sans-serif">SiteAudit Local 需要启用 JavaScript 才能运行。请使用 Windows 11 自带的 Microsoft Edge 或 Chrome 打开本页面。</div>
+  </noscript>
+
+  <!-- 全部为本地静态文件，无需 Node.js / Vite / 外网 CDN -->
+  <script src="/static/vendor/vue.global.prod.js"></script>
+  <script src="/static/libs/qrcode.min.js"></script>
+  <script src="/static/js/utils.js"></script>
+  <script src="/static/js/ai-shared.js"></script>
+  <script src="/static/js/api.js"></script>
+  <script src="/static/js/components/sa-icon.js"></script>
+  <script src="/static/js/components/signature-pad.js"></script>
+  <script src="/static/js/components/ai-note.js"></script>
+  <script src="/static/js/components/ai-console.js"></script>
+  <script src="/static/js/components/nc-card.js"></script>
+  <script src="/static/js/components/dashboard.js"></script>
+  <script src="/static/js/components/template-studio.js"></script>
+  <script src="/static/js/components/rectify-review.js"></script>
+  <script src="/static/js/components/record-editor.js"></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

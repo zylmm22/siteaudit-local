@@ -1,0 +1,150 @@
+# -*- coding: utf-8 -*-
+"""Word 套打导出：使用 docxtpl 将记录填入 templates/check_record_template.docx。
+
+- 主表按原表列宽还原，自动跨页并重复表头；
+- 末尾自动追加《附件：不符合项（NC）及整改闭环追踪表》：
+  每张 NC 以“整改前照片（左）| 整改后照片（右）”并排嵌入同一行两个单元格，
+  同时展示责任部门/人、期限、问题描述、整改措施、完成日期、责任方签字图片（或文字）与评审闭环信息；
+- 支持四个签字角色的手写签名图片（meta.signature_images），
+  没有签名图片时回退为手写体文字姓名；
+- 支持 NC 整改前后照片嵌入与上期遗留 NC 复查表。
+"""
+from __future__ import annotations
+
+from io import BytesIO
+from pathlib import Path
+
+from docx.oxml.ns import qn
+from docx.shared import Cm
+from docxtpl import DocxTemplate, InlineImage
+from PIL import Image
+
+from config import WORD_TEMPLATE_PATH
+from services.errors import ExportError
+from services.presentation import build_document_context
+from services.storage import Storage, decode_data_url
+
+
+def _data_url_to_png(data_url: str) -> bytes | None:
+    try:
+        _, raw = decode_data_url(data_url)
+        with Image.open(BytesIO(raw)) as im:
+            im = im.convert("RGBA")
+            out = BytesIO()
+            im.save(out, format="PNG")
+            return out.getvalue()
+    except Exception:
+        return None
+
+
+def _signature_value(tpl: DocxTemplate, data_url: str, width_cm: float, keepalive: list) -> InlineImage | None:
+    if not data_url or not data_url.startswith("data:" + "image/"):
+        return None
+    png = _data_url_to_png(data_url)
+    if not png:
+        return None
+    bio = BytesIO(png)
+    keepalive.append(bio)
+    try:
+        return InlineImage(tpl, bio, width=Cm(width_cm))
+    except Exception:
+        return None
+
+
+def _fit_image_cm(w_px: int, h_px: int, max_w_cm: float, max_h_cm: float) -> tuple[float, float]:
+    """按原图比例等比缩放到 (max_w_cm, max_h_cm) 的边界框内，返回 (宽cm, 高cm)。"""
+    if w_px <= 0 or h_px <= 0:
+        return max_w_cm, max_w_cm * 0.75
+    width_cm = float(max_w_cm)
+    height_cm = width_cm * h_px / w_px
+    if height_cm > max_h_cm:
+        height_cm = float(max_h_cm)
+        width_cm = height_cm * w_px / h_px
+    return width_cm, height_cm
+
+
+def _photos_to_inline(
+    tpl: DocxTemplate,
+    photos: list,
+    storage: Storage,
+    max_w_cm: float = 5.8,
+    max_h_cm: float = 5.0,
+    keepalive: list | None = None,
+) -> list:
+    """把整改前后照片按原图比例缩放为不超过 5.8×5.0cm 的 InlineImage，避免纵向截断或撑破单元格。"""
+    images = []
+    keepalive = keepalive if keepalive is not None else []
+    for photo in photos or []:
+        raw = storage.read_photo_as_png_or_jpeg(photo)
+        if not raw:
+            continue
+        try:
+            with Image.open(BytesIO(raw)) as im:
+                w_px, h_px = im.size
+            width_cm, height_cm = _fit_image_cm(w_px, h_px, max_w_cm, max_h_cm)
+            bio = BytesIO(raw)
+            keepalive.append(bio)
+            images.append(InlineImage(tpl, bio, width=Cm(width_cm), height=Cm(height_cm)))
+        except Exception:
+            continue
+    return images
+
+
+def _normalize_row_heights(doc) -> None:
+    """将套打结果中所有表格行高规则统一为 atLeast（或移除 exact），允许照片/长文本自动撑开。"""
+    try:
+        body = doc.element.body
+        for tr_height in body.iter(qn("w:trHeight")):
+            rule = (tr_height.get(qn("w:hRule")) or "").lower()
+            if rule in ("", "exact"):
+                tr_height.set(qn("w:hRule"), "atLeast")
+    except Exception:
+        pass
+
+
+def render_docx(
+    record: dict,
+    storage: Storage,
+    output_path: str | Path,
+    template_path: str | Path = WORD_TEMPLATE_PATH,
+) -> Path:
+    template_path = Path(template_path)
+    output_path = Path(output_path)
+    if not template_path.is_file():
+        raise ExportError(
+            f"Word 套打模板不存在：{template_path}。请运行 python scripts/build_word_template.py 重新生成。",
+            500,
+            "word_template_missing",
+        )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        tpl = DocxTemplate(str(template_path))
+        ctx = build_document_context(record)
+        keepalive: list = []
+
+        # ---- 签名（图片优先，文字兜底）
+        sigs = ctx.get("signatures") or {}
+        sig_imgs = ctx.get("signature_images") or {}
+        for role, width_cm in (("leader", 3.0), ("deputy", 3.0), ("members", 3.4), ("auditee", 3.0)):
+            img = _signature_value(tpl, sig_imgs.get(role, ""), width_cm, keepalive)
+            ctx[f"sig_{role}"] = img if img is not None else (sigs.get(role) or "")
+
+        # ---- NC 整改前后对比照片（左前 / 右后并排；按比例限制在 5.8×5.0cm 内，行高 atLeast 自适应）与责任方电子签名图片
+        for nc in ctx["ncs"]:
+            nc["before_imgs"] = _photos_to_inline(tpl, nc.get("before_photos", []), storage, max_w_cm=5.8, max_h_cm=5.0, keepalive=keepalive)
+            nc["after_imgs"] = _photos_to_inline(tpl, nc.get("after_photos", []), storage, max_w_cm=5.8, max_h_cm=5.0, keepalive=keepalive)
+            resp_sign = nc.get("resp_sign") or ""
+            sign_img = _signature_value(tpl, resp_sign, 2.8, keepalive) if resp_sign.startswith("data:" + "image/") else None
+            if sign_img is not None:
+                nc["resp_sign"] = sign_img
+
+        tpl.render(ctx)
+        _normalize_row_heights(tpl.docx)
+        tpl.save(str(output_path))
+        if not output_path.exists() or output_path.stat().st_size == 0:
+            raise ExportError("Word 文档生成后为空，请检查套打模板。", 500)
+        return output_path
+    except ExportError:
+        raise
+    except Exception as exc:
+        raise ExportError(f"生成 Word 文档失败：{exc}", 500, "docx_export_failed") from exc

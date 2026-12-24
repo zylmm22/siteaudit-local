@@ -1,0 +1,1254 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light">
+<title>不符合项整改任务 · SiteAudit CARA 整改端</title>
+<!--
+  SiteAudit Local · 第 4 阶段免安装单文件整改端模板（仿 IATF CARA 风格）
+  本文件由 services/rectify_export.py 注入初始数据后生成 整改任务_{record_id}.html。
+  约束：100% 自包含，内联 CSS + 内联原生 JavaScript，不引用任何外部 CDN / 本地 JS / CSS / 字体 / 图片。
+  可维护提示：
+    - 初始数据占位符（见文件末尾 script 内 INITIAL_DATA 赋值处）必须保留且只出现一次；
+    - 字段修改请同步 services/rectify_export.py 与 services/receipts.py 的回执格式；
+    - 上传照片压缩：最长边 1200px、JPEG 0.75；暂存键：siteaudit_rectify_v1::<record_id>。
+-->
+<style>
+:root {
+  --navy: #0f2d4a;
+  --navy-2: #16406a;
+  --blue: #1f6fb2;
+  --blue-2: #155a95;
+  --blue-soft: #e8f1fa;
+  --ink: #172c3d;
+  --muted: #61788a;
+  --line: #d6e0e8;
+  --line-soft: #e8eef3;
+  --bg: #edf2f6;
+  --surface: #ffffff;
+  --green: #157a52;
+  --green-soft: #e6f5ee;
+  --amber: #96570a;
+  --amber-soft: #fff4df;
+  --red: #b3261e;
+  --red-soft: #fdecea;
+  --violet: #5a45a8;
+  --violet-soft: #f0ecfb;
+  --radius: 14px;
+  --shadow: 0 8px 26px rgba(15, 45, 74, .08);
+  --font-sans: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif;
+  --font-mono: "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; min-height: 100vh; color: var(--ink); background: var(--bg); font-family: var(--font-sans); font-size: 14px; line-height: 1.6; -webkit-font-smoothing: antialiased; }
+button, input, select, textarea { font-family: inherit; }
+button { -webkit-tap-highlight-color: transparent; }
+h1, h2, h3, p { margin: 0; overflow-wrap: break-word; }
+.mono { font-family: var(--font-mono); }
+.eyebrow { font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; letter-spacing: 1.6px; color: var(--blue); text-transform: uppercase; }
+.app-shell { min-height: 100vh; display: flex; flex-direction: column; }
+
+/* ---------------- 顶栏 ---------------- */
+.topbar { background: linear-gradient(120deg, #0c2238 0%, #123a5c 58%, #17507d 100%); color: #fff; box-shadow: 0 4px 18px rgba(10, 31, 51, .22); }
+.topbar-inner { max-width: 1220px; margin: 0 auto; padding: 14px 22px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 18px; }
+.brand { display: flex; align-items: center; gap: 11px; }
+.brand-mark { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 10px; font-family: "SimSun", "Songti SC", serif; font-size: 24px; font-weight: 800; color: #fff7ea; background: linear-gradient(145deg, #e36c43, #c14823); box-shadow: inset 0 0 0 2px rgba(255, 240, 220, .28), 0 6px 14px rgba(0, 0, 0, .25); }
+.brand strong { display: block; font-size: 16px; letter-spacing: .3px; line-height: 1.3; }
+.brand strong em { font-style: normal; color: #f4a988; }
+.brand small { display: block; margin-top: 1px; color: #9fb9d0; font-size: 11px; letter-spacing: .4px; }
+.topbar-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.report-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 1px solid rgba(255, 255, 255, .2); border-radius: 999px; background: rgba(255, 255, 255, .09); color: #d6e6f3; font-size: 12px; }
+.report-chip b { font-family: var(--font-mono); color: #fff; letter-spacing: .4px; }
+.offline-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; background: rgba(79, 209, 165, .13); border: 1px solid rgba(79, 209, 165, .28); color: #a8ecd4; font-size: 11.5px; }
+.offline-chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #4fd1a5; box-shadow: 0 0 0 3px rgba(79, 209, 165, .16); }
+
+/* ---------------- 主体 ---------------- */
+.page { width: 100%; max-width: 1220px; margin: 0 auto; padding: 20px 22px 28px; flex: 1; }
+.overview-card { position: relative; overflow: hidden; margin-bottom: 14px; padding: 18px 22px 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow); }
+.overview-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: linear-gradient(180deg, #2d7fc0, #1c9a86); }
+.overview-main h1 { margin: 3px 0 7px; font-family: "Noto Serif SC", "Songti SC", "SimSun", serif; font-size: 24px; line-height: 1.35; color: var(--navy); }
+.overview-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 18px; color: var(--muted); font-size: 12.5px; }
+.overview-meta b { color: var(--ink); font-weight: 600; }
+.overview-meta .dot { display: inline-block; width: 5px; height: 5px; margin-right: 6px; border-radius: 50%; background: #7ea3bf; vertical-align: 2px; }
+.overview-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 15px; }
+.stat-card { display: flex; flex-direction: column; gap: 2px; padding: 10px 13px; border: 1px solid var(--line-soft); border-radius: 11px; background: #f7fafc; }
+.stat-card .stat-num { font-family: var(--font-mono); font-size: 25px; font-weight: 700; line-height: 1.15; color: var(--navy); }
+.stat-card .stat-label { color: var(--muted); font-size: 11.5px; }
+.stat-card.ok { background: var(--green-soft); border-color: #c4e4d5; }
+.stat-card.ok .stat-num { color: var(--green); }
+.stat-card.muted .stat-num { color: #536a7c; }
+.stat-card.danger { background: var(--red-soft); border-color: #f2c9c4; }
+.stat-card.danger .stat-num { color: var(--red); }
+.overview-progress { margin-top: 12px; }
+.op-label { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; color: var(--muted); font-size: 11.5px; }
+.op-label b { font-family: var(--font-mono); color: var(--blue-2); }
+.progress-track { height: 8px; border-radius: 999px; background: #dbe7f0; overflow: hidden; }
+.progress-track span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #2d7fc0, #1c9a86); transition: width .25s ease; }
+
+/* ---------------- 过滤条 ---------------- */
+.filter-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; margin-bottom: 14px; padding: 11px 16px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); box-shadow: 0 3px 12px rgba(15, 45, 74, .05); }
+.filter-title { display: flex; align-items: center; gap: 9px; }
+.filter-icon { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 9px; background: var(--blue-soft); color: var(--blue-2); font-size: 16px; font-weight: 700; }
+.filter-title strong { display: block; color: var(--navy); font-size: 13px; line-height: 1.3; }
+.filter-title small { display: block; color: var(--muted); font-size: 11px; }
+.filter-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; }
+.filter-controls label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.filter-controls select, .scope-select select { height: 32px; max-width: 190px; padding: 0 8px; border: 1px solid #c6d5e1; border-radius: 8px; background: #fff; color: var(--ink); font-size: 12.5px; outline: none; cursor: pointer; }
+.filter-controls select:focus, .scope-select select:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(31, 111, 178, .13); }
+.filter-count { padding: 3px 9px; border-radius: 999px; background: #eef4f9; color: #49657a; font-family: var(--font-mono); font-size: 11.5px; white-space: nowrap; }
+
+/* ---------------- 按钮 ---------------- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 14px; border: 1px solid transparent; border-radius: 9px; font-size: 13px; font-weight: 600; line-height: 1; white-space: nowrap; text-decoration: none; cursor: pointer; transition: background .15s, border-color .15s, color .15s, transform .15s; user-select: none; }
+.btn:hover:not(:disabled) { transform: translateY(-1px); }
+.btn:disabled { opacity: .5; cursor: not-allowed; transform: none; }
+.btn.small { height: 30px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
+.btn.primary { color: #fff; border-color: #155a95; background: linear-gradient(180deg, #2a82c9, #1a65a3); box-shadow: 0 2px 0 rgba(0, 0, 0, .1), 0 6px 14px rgba(31, 111, 178, .24); }
+.btn.primary:hover:not(:disabled) { background: linear-gradient(180deg, #3290d8, #1d6eb0); }
+.btn.secondary-strong { color: #fff; border-color: #0f6658; background: linear-gradient(180deg, #1c8a75, #126d5d); box-shadow: 0 2px 0 rgba(0, 0, 0, .1), 0 6px 14px rgba(21, 122, 82, .2); }
+.btn.secondary-strong:hover:not(:disabled) { background: linear-gradient(180deg, #229b84, #147765); }
+.btn.ghost { color: #274b66; border-color: #c4d4e1; background: #f8fbfd; }
+.btn.ghost:hover:not(:disabled) { background: #eef5fa; border-color: #9bbad1; }
+.file-btn input { display: none; }
+.file-btn { cursor: pointer; }
+
+/* ---------------- NC 卡片 ---------------- */
+.cards { display: flex; flex-direction: column; gap: 16px; }
+.nc-card { overflow: hidden; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow); }
+.nc-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; padding: 12px 18px; border-bottom: 1px solid var(--line); background: linear-gradient(90deg, #f1f7fc 0%, #f9fbfd 55%, #f4faf7 100%); }
+.nc-head-left { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 9px; min-width: 0; }
+.nc-id { color: var(--navy); font-family: var(--font-mono); font-size: 14px; font-weight: 700; letter-spacing: .3px; }
+.sev-pill { display: inline-flex; align-items: center; padding: 1px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.sev-normal { color: #8b4c08; background: #fff0da; border: 1px solid #f3d7ad; }
+.sev-critical { color: #a1231b; background: #fbe0dc; border: 1px solid #f2c0b9; }
+.sev-observation { color: #245b8d; background: #e4eff9; border: 1px solid #c4dbef; }
+.nc-link { color: var(--muted); font-size: 12px; }
+.nc-head-right { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 9px; }
+.due-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 999px; background: #eef3f7; color: #49657a; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.due-chip.overdue { background: var(--red-soft); color: var(--red); border: 1px solid #f2c4be; }
+.state-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+.state-chip.pending { color: var(--blue-2); background: var(--blue-soft); border: 1px solid #c5dbee; }
+.state-chip.rejected { color: var(--red); background: var(--red-soft); border: 1px solid #f2c4be; }
+.reject-banner { display: flex; align-items: flex-start; gap: 8px; padding: 9px 18px; border-bottom: 1px solid #f2c9c4; background: linear-gradient(90deg, #fff1ef, #fdf6f5); color: #8e211a; font-size: 12.5px; line-height: 1.65; }
+.reject-banner strong { flex: none; padding: 1px 7px; border-radius: 5px; background: #b3261e; color: #fff; font-size: 11px; font-weight: 700; margin-top: 1px; }
+.reject-banner span { white-space: pre-wrap; }
+
+.nc-body { display: grid; grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr); }
+.evidence-pane { padding: 16px 18px 18px; background: #f7f9fb; border-right: 1px solid var(--line-soft); min-width: 0; }
+.form-pane { padding: 16px 18px 18px; background: #fff; min-width: 0; }
+.pane-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 9px; }
+.pane-title h3 { display: flex; align-items: center; gap: 6px; color: var(--navy); font-size: 13.5px; font-weight: 700; }
+.pane-title h3::before { content: ""; width: 4px; height: 14px; border-radius: 2px; background: var(--blue); }
+.form-pane .pane-title h3::before { background: var(--green); }
+.fill-chip { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; background: #eef2f5; color: #61788a; font-size: 10.5px; font-weight: 700; }
+.fill-chip.filled { background: var(--green-soft); color: var(--green); }
+.desc-box { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: #24394a; font-size: 13.5px; line-height: 1.75; white-space: pre-wrap; min-height: 64px; }
+.desc-box.empty { color: #8a9aa8; font-style: italic; }
+.evidence-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 9px; color: var(--muted); font-size: 11.5px; }
+.evidence-meta b { color: #334e63; font-weight: 600; }
+.section-label { margin: 13px 0 6px; color: #4b6579; font-size: 11.5px; font-weight: 700; letter-spacing: .2px; }
+
+.photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; }
+.photo-tile { position: relative; display: flex; flex-direction: column; overflow: hidden; padding: 0; border: 1px solid #cfdae4; border-radius: 9px; background: #fff; cursor: zoom-in; text-align: left; transition: box-shadow .15s, border-color .15s; }
+.photo-tile:hover { border-color: var(--blue); box-shadow: 0 4px 12px rgba(31, 111, 178, .16); }
+.photo-tile img { display: block; width: 100%; height: 86px; object-fit: cover; background: #e8edf2; }
+.photo-tile span { padding: 3px 6px; overflow: hidden; color: #4d6577; font-size: 10.5px; white-space: nowrap; text-overflow: ellipsis; }
+.no-photo { padding: 14px 12px; border: 1.5px dashed #cfdae4; border-radius: 10px; color: #8195a5; font-size: 12px; text-align: center; background: #fbfcfd; }
+
+.field { margin-bottom: 12px; }
+.field > label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; color: #3d566a; font-size: 12px; font-weight: 700; }
+.field > label small { color: var(--muted); font-size: 10.5px; font-weight: 400; }
+.input, .textarea { width: 100%; border: 1px solid #c9d6e1; border-radius: 9px; background: #fdfefe; color: var(--ink); font-size: 13px; line-height: 1.65; outline: none; transition: border-color .15s, box-shadow .15s, background .15s; }
+.input { height: 36px; padding: 0 10px; }
+.textarea { display: block; min-height: 108px; padding: 8px 10px; resize: vertical; }
+.input:hover, .textarea:hover { border-color: #9db8cd; }
+.input:focus, .textarea:focus { border-color: var(--blue); background: #fff; box-shadow: 0 0 0 3px rgba(31, 111, 178, .13); }
+.form-row-2 { display: grid; grid-template-columns: minmax(0, 190px) minmax(0, 1fr); gap: 12px; align-items: start; }
+.upload-box { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 10px; }
+.upload-btn { display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 12px; border: 1.3px dashed #8fb3cf; border-radius: 9px; background: #f5faff; color: var(--blue-2); font-size: 12.5px; font-weight: 600; cursor: pointer; transition: .15s; }
+.upload-btn:hover { background: #e9f4fc; border-color: var(--blue); }
+.upload-btn input { display: none; }
+.upload-hint { color: var(--muted); font-size: 11px; line-height: 1.5; }
+.after-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin-top: 8px; }
+.after-photo { position: relative; overflow: hidden; border: 1px solid #cfdae4; border-radius: 9px; background: #fff; }
+.after-photo img { display: block; width: 100%; height: 78px; object-fit: cover; cursor: zoom-in; background: #e8edf2; }
+.after-photo .after-name { display: block; padding: 2px 6px; overflow: hidden; color: #4d6577; font-size: 10.5px; white-space: nowrap; text-overflow: ellipsis; }
+.photo-remove { position: absolute; right: 4px; top: 4px; width: 21px; height: 21px; display: grid; place-items: center; padding: 0; border: none; border-radius: 50%; background: rgba(15, 35, 52, .72); color: #fff; font-size: 14px; line-height: 1; cursor: pointer; }
+.photo-remove:hover { background: var(--red); }
+.after-empty { grid-column: 1 / -1; padding: 12px; border: 1.5px dashed #cfdae4; border-radius: 9px; background: #fbfcfd; color: #8195a5; font-size: 12px; text-align: center; }
+
+/* 手写签名 */
+.sign-block { padding: 10px 11px 11px; border: 1px solid var(--line); border-radius: 11px; background: #f8fafc; }
+.sign-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 6px; }
+.sign-head strong { color: #3d566a; font-size: 12px; }
+.sign-head small { color: var(--muted); font-size: 10.5px; }
+.sign-saved { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 7px; padding: 6px 8px; border: 1px solid #bfe0d1; border-radius: 8px; background: #f0faf5; }
+.sign-saved img { display: block; max-width: 190px; max-height: 58px; padding: 2px 6px; border: 1px solid #d6e6de; border-radius: 6px; background: #fff; cursor: zoom-in; }
+.sign-saved span { color: var(--green); font-size: 11.5px; font-weight: 600; }
+.sign-saved button { margin-left: auto; height: 25px; padding: 0 8px; border: 1px solid #e3b7b1; border-radius: 6px; background: #fff; color: var(--red); font-size: 11px; cursor: pointer; }
+.sign-saved button:hover { background: var(--red-soft); }
+.sign-plain { margin-bottom: 7px; padding: 6px 8px; border: 1px solid #d9e3eb; border-radius: 8px; background: #fff; color: #3b5366; font-size: 12px; white-space: pre-wrap; }
+.sign-canvas { display: block; width: 100%; height: 150px; border: 1.5px dashed #9fb8cc; border-radius: 9px; background: #fff; cursor: crosshair; touch-action: none; }
+.sign-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 7px; }
+.sign-actions .btn { height: 29px; padding: 0 10px; font-size: 11.5px; border-radius: 7px; }
+
+.empty-all, .empty-filter { padding: 46px 20px; border: 1.5px dashed #c8d6e1; border-radius: 15px; background: var(--surface); color: var(--muted); text-align: center; font-size: 13.5px; }
+.draft-tip { margin-top: 14px; padding: 8px 12px; border: 1px solid #c5dbee; border-radius: 9px; background: var(--blue-soft); color: #285b85; font-size: 12px; }
+
+/* ---------------- 底部操作栏 ---------------- */
+.action-bar { position: sticky; bottom: 0; z-index: 20; border-top: 1px solid #c9d7e3; background: rgba(255, 255, 255, .96); backdrop-filter: blur(8px); box-shadow: 0 -8px 26px rgba(15, 45, 74, .1); }
+.action-inner { max-width: 1220px; margin: 0 auto; padding: 10px 22px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+.action-note strong { display: block; color: var(--navy); font-size: 12.5px; line-height: 1.35; }
+.action-note span { display: block; color: var(--muted); font-size: 11px; }
+.action-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-left: auto; }
+.scope-select { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+
+/* ---------------- 照片放大弹窗 ---------------- */
+.modal-backdrop { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(8, 22, 35, .78); backdrop-filter: blur(3px); animation: fadeIn .16s ease; }
+.modal-photo { position: relative; max-width: min(1100px, 94vw); max-height: 92vh; display: flex; flex-direction: column; align-items: center; }
+.modal-photo img { max-width: 100%; max-height: 80vh; border-radius: 10px; background: #fff; box-shadow: 0 24px 60px rgba(0, 0, 0, .5); }
+.modal-close { position: absolute; right: -10px; top: -12px; z-index: 2; width: 38px; height: 38px; display: grid; place-items: center; border: 1px solid rgba(255, 255, 255, .3); border-radius: 50%; background: rgba(15, 35, 52, .86); color: #fff; font-size: 22px; line-height: 1; cursor: pointer; }
+.modal-close:hover { background: var(--red); }
+.modal-cap { margin-top: 10px; color: #d9e6f0; font-size: 12.5px; }
+
+/* ---------------- Toast ---------------- */
+.toast-stack { position: fixed; left: 50%; bottom: 84px; z-index: 200; display: flex; flex-direction: column; align-items: center; gap: 8px; width: max-content; max-width: min(560px, calc(100vw - 28px)); transform: translateX(-50%); pointer-events: none; }
+.toast { pointer-events: auto; padding: 10px 15px; border: 1px solid var(--line); border-radius: 11px; background: #fff; color: var(--ink); font-size: 12.5px; line-height: 1.6; box-shadow: 0 14px 36px rgba(8, 22, 35, .24); animation: toastIn .2s ease; }
+.toast.success { border-color: #b9dfcd; background: #f3fbf7; color: #12603e; }
+.toast.warn { border-color: #eed3a3; background: #fff8ea; color: #7d4a0b; }
+.toast.error { border-color: #efb9b2; background: #fdf2f0; color: #8e211a; }
+.toast.info { border-color: #c5dbee; background: #f3f9fe; color: #285b85; }
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes toastIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+/* ---------------- 无障碍：键盘焦点可见 + 尊重减少动态效果 ---------------- */
+:where(a, button, [role="button"], select, summary, [tabindex]:not([tabindex="-1"])):focus:not(:focus-visible) { outline: none; }
+:where(a, button, [role="button"], select, summary, [tabindex]:not([tabindex="-1"])):focus-visible { outline: 2.5px solid #1a6bb0; outline-offset: 2px; }
+.input:focus-visible, .textarea:focus-visible, .filter-controls select:focus-visible, .scope-select select:focus-visible { outline: 2px solid #1a6bb0; outline-offset: 1px; }
+.modal-backdrop :focus-visible, .topbar :focus-visible { outline-color: #ffe0cf; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}
+
+@media (max-width: 960px) {
+  .nc-body { grid-template-columns: 1fr; }
+  .evidence-pane { border-right: none; border-bottom: 1px solid var(--line-soft); }
+  .overview-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 680px) {
+  .topbar-inner, .page, .action-inner { padding-left: 14px; padding-right: 14px; }
+  .overview-card { padding: 15px 16px 14px 19px; }
+  .overview-main h1 { font-size: 20px; }
+  .filter-bar { align-items: flex-start; flex-direction: column; }
+  .filter-controls { width: 100%; }
+  .filter-controls label { flex: 1 1 150px; }
+  .filter-controls select { flex: 1; max-width: none; }
+  .action-controls { width: 100%; margin-left: 0; }
+  .action-controls .btn { flex: 1 1 auto; }
+  .scope-select { width: 100%; }
+  .scope-select select { flex: 1; max-width: none; }
+  .form-row-2 { grid-template-columns: 1fr; }
+  .sign-canvas { height: 130px; }
+  .toast-stack { bottom: 150px; }
+}
+</style>
+</head>
+<body>
+<div id="app" class="app-shell">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark">审</span>
+        <div>
+          <strong>SiteAudit <em>CARA</em> 整改端</strong>
+          <small>不符合项整改任务 · 免安装离线填报</small>
+        </div>
+      </div>
+      <div class="topbar-meta">
+        <span class="report-chip">报告编号 <b id="hdrRecordId">—</b></span>
+        <span class="offline-chip">单文件离线运行 · 数据仅保存在本机浏览器</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+    <section class="overview-card">
+      <div class="overview-main">
+        <div class="eyebrow">RECTIFICATION TASK · 整改任务概览</div>
+        <h1 id="hdrTitle">—</h1>
+        <div class="overview-meta">
+          <span><i class="dot"></i>受检工序 / 部门：<b id="hdrDept">—</b></span>
+          <span><i class="dot"></i>检查日期：<b id="hdrCheckDate">—</b></span>
+          <span><i class="dot"></i>分发包生成：<b id="hdrGenerated">—</b></span>
+        </div>
+      </div>
+      <div class="overview-stats">
+        <div class="stat-card"><span class="stat-num" id="statTotal">0</span><span class="stat-label">待整改 NC 总数</span></div>
+        <div class="stat-card ok"><span class="stat-num" id="statFilled">0</span><span class="stat-label">已填报</span></div>
+        <div class="stat-card muted"><span class="stat-num" id="statUnfilled">0</span><span class="stat-label">未填报</span></div>
+        <div class="stat-card danger"><span class="stat-num" id="statRejected">0</span><span class="stat-label">被驳回待重改</span></div>
+      </div>
+      <div class="overview-progress">
+        <div class="op-label"><span>整改进度（已填报 / 待整改总数）</span><b id="statPct">0%</b></div>
+        <div class="progress-track"><span id="progressBar" style="width:0%"></span></div>
+      </div>
+    </section>
+
+    <section class="filter-bar" aria-label="筛选条件">
+      <div class="filter-title">
+        <span class="filter-icon">⌕</span>
+        <div><strong>快速筛选</strong><small>多部门共用同一份文件时，可只看本部门 / 本人负责的卡片</small></div>
+      </div>
+      <div class="filter-controls">
+        <label><span>责任部门</span><select id="filterDept"><option value="">全部部门</option></select></label>
+        <label><span>责任人</span><select id="filterPerson"><option value="">全部责任人</option></select></label>
+        <label><span>填报状态</span><select id="filterStatus">
+          <option value="">全部状态</option>
+          <option value="unfilled">未填</option>
+          <option value="filled">已填</option>
+          <option value="rejected">被驳回</option>
+        </select></label>
+        <button type="button" class="btn ghost small" id="btnResetFilter">重置筛选</button>
+        <span class="filter-count" id="filterCount">显示 0 / 0 项</span>
+      </div>
+    </section>
+
+    <section id="cards" class="cards" aria-live="polite"></section>
+    <div id="emptyFilter" class="empty-filter" hidden>没有符合当前筛选条件的 NC 卡片。</div>
+    <div id="draftTip" class="draft-tip" hidden>已从本机浏览器暂存恢复上次未导出的填报进度（按报告编号隔离保存在 localStorage）。</div>
+  </main>
+
+  <footer class="action-bar">
+    <div class="action-inner">
+      <div class="action-note">
+        <strong>完成后导出整改回执</strong>
+        <span>回执只包含整改数据（措施 / 完成日期 / 整改后照片 / 责任人签名），不会改动检查主表与评审结论。</span>
+      </div>
+      <div class="action-controls">
+        <label class="scope-select"><span>导出范围</span>
+          <select id="exportScope">
+            <option value="filled">本次已填写 / 修改的 NC（推荐）</option>
+            <option value="nonempty">全部已填写 / 已有整改内容的 NC</option>
+            <option value="all">全部 NC（含未填写）</option>
+          </select>
+        </label>
+        <label class="btn ghost file-btn" role="button" tabindex="0" aria-label="手动加载外部整改回执（JSON 或 XML）"><input type="file" id="loadReceiptInput" accept=".json,.xml,application/json,application/xml,text/xml" hidden tabindex="-1">手动加载外部 JSON/XML</label>
+        <button type="button" class="btn ghost" id="btnRevertDraft" title="清除本机暂存并恢复为分发包初始内容">还原初始内容</button>
+        <button type="button" class="btn primary" id="btnExportJson">导出整改回执 (.json)</button>
+        <button type="button" class="btn secondary-strong" id="btnExportXml">导出整改回执 (.xml)</button>
+      </div>
+    </div>
+  </footer>
+</div>
+
+<div id="photoModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="整改后照片放大预览" hidden>
+  <div class="modal-photo">
+    <button type="button" class="modal-close" id="photoModalClose" aria-label="关闭">×</button>
+    <img id="photoModalImg" alt="照片放大预览">
+    <div class="modal-cap" id="photoModalCap"></div>
+  </div>
+</div>
+<div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+<script>
+const INITIAL_DATA = /*__INITIAL_DATA__*/null;
+
+(function () {
+  'use strict';
+
+  const DATA = INITIAL_DATA || { record_id: '', ncs: [] };
+  const STORAGE_KEY = 'siteaudit_rectify_v1::' + (DATA.record_id || 'unknown');
+  const RECEIPT_FORMAT = 'siteaudit-rectify-v1';
+  const MAX_SIDE = 1200;
+  const JPEG_QUALITY = 0.75;
+  const MAX_PHOTOS = 12;
+
+  const state = {
+    ncs: [],
+    order: [],
+    ncMap: {},
+    rects: {},
+    touched: {},
+    restoredDraft: false,
+    photoSeq: 0,
+  };
+  const dom = {};
+  let persistTimer = null;
+  let lastQuotaWarn = 0;
+
+  // ------------------------------------------------------------------ 基础工具
+  function $(id) { return document.getElementById(id); }
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+  function xmlEsc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[ch];
+    });
+  }
+  function todayISO() {
+    const d = new Date();
+    const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+    return local.toISOString().slice(0, 10);
+  }
+  function formatDateTime(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    const pad = function (n) { return String(n).padStart(2, '0'); };
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+  function newPhotoId() {
+    state.photoSeq += 1;
+    return 'ph_after_' + Date.now().toString(36) + '_' + state.photoSeq + '_' + Math.random().toString(36).slice(2, 7);
+  }
+  function cleanFileName(name) {
+    const base = String(name || '').replace(/\\/g, '/').split('/').pop().trim();
+    return (base || '整改后照片.jpg').slice(0, 120);
+  }
+  function daysBetween(fromISO, toISO) {
+    const a = Date.parse(fromISO + 'T00:00:00');
+    const b = Date.parse(toISO + 'T00:00:00');
+    if (isNaN(a) || isNaN(b)) return 0;
+    return Math.round((b - a) / 86400000);
+  }
+  function toast(message, type, duration) {
+    const stack = $('toastStack');
+    const el = document.createElement('div');
+    el.className = 'toast ' + (type || 'info');
+    el.textContent = String(message || '');
+    stack.appendChild(el);
+    const ms = duration || (type === 'error' ? 5600 : 3600);
+    setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, ms);
+  }
+
+  // ------------------------------------------------------------------ 数据模型
+  function normalizeRect(raw) {
+    const r = raw && typeof raw === 'object' ? raw : {};
+    const photos = Array.isArray(r.photos_after) ? r.photos_after.filter(function (p) {
+      return p && typeof p === 'object' && typeof p.data === 'string' && p.data.indexOf('data:image/') === 0;
+    }).map(function (p) {
+      return {
+        id: String(p.id || newPhotoId()),
+        filename: cleanFileName(p.filename),
+        mime: 'image/jpeg',
+        caption: String(p.caption || ''),
+        data: p.data,
+      };
+    }) : [];
+    return {
+      measures: typeof r.measures === 'string' ? r.measures : '',
+      finish_date: typeof r.finish_date === 'string' ? r.finish_date : '',
+      photos_after: photos,
+      resp_sign: typeof r.resp_sign === 'string' ? r.resp_sign : '',
+    };
+  }
+  function hasContent(rect) {
+    return !!((rect.measures || '').trim() || (rect.photos_after && rect.photos_after.length) || (rect.resp_sign || '').trim());
+  }
+  function isRejected(nc) { return !!(nc.review && nc.review.decision === 'rejected'); }
+  function getStatus(id) {
+    const nc = state.ncMap[id];
+    if (isRejected(nc)) return 'rejected';
+    return hasContent(state.rects[id]) ? 'filled' : 'unfilled';
+  }
+  function markTouched(id) { state.touched[id] = true; }
+
+  // ------------------------------------------------------------------ localStorage 暂存
+  function persistNow() {
+    if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        version: 1,
+        record_id: DATA.record_id,
+        updated_at: new Date().toISOString(),
+        rects: state.rects,
+        touched: state.touched,
+      }));
+    } catch (err) {
+      const now = Date.now();
+      if (now - lastQuotaWarn > 4500) {
+        lastQuotaWarn = now;
+        toast('浏览器本地暂存空间不足：请立即导出整改回执保存，或移除部分整改后照片后再继续填报。', 'error', 6500);
+      }
+    }
+  }
+  function schedulePersist() {
+    if (persistTimer) clearTimeout(persistTimer);
+    persistTimer = setTimeout(persistNow, 260);
+  }
+  function restoreDraft() {
+    let draft = null;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) draft = JSON.parse(raw);
+    } catch (err) { draft = null; }
+    if (!draft || typeof draft !== 'object' || draft.record_id !== DATA.record_id || !draft.rects) return;
+    let changed = false;
+    state.order.forEach(function (id) {
+      if (Object.prototype.hasOwnProperty.call(draft.rects, id)) {
+        const restored = normalizeRect(draft.rects[id]);
+        const touched = !!(draft.touched && draft.touched[id]);
+        if (touched || JSON.stringify(restored) !== JSON.stringify(state.rects[id])) changed = true;
+        state.rects[id] = restored;
+        state.touched[id] = touched;
+      }
+    });
+    state.restoredDraft = changed;
+  }
+
+  // ------------------------------------------------------------------ 顶部概览与筛选
+  function renderHeader() {
+    document.title = '整改任务_' + (DATA.record_id || '') + ' · SiteAudit CARA 整改端';
+    $('hdrRecordId').textContent = DATA.record_id || '—';
+    $('hdrTitle').textContent = DATA.title || '工序/部门过程监督检查记录';
+    $('hdrDept').textContent = DATA.title_prefix || '工序 / 部门';
+    $('hdrCheckDate').textContent = DATA.check_date || '—';
+    $('hdrGenerated').textContent = formatDateTime(DATA.generated_at);
+  }
+  function updateOverview() {
+    const total = state.ncs.length;
+    let filled = 0;
+    let rejected = 0;
+    state.ncs.forEach(function (nc) {
+      if (hasContent(state.rects[nc.nc_id])) filled += 1;
+      if (isRejected(nc)) rejected += 1;
+    });
+    $('statTotal').textContent = String(total);
+    $('statFilled').textContent = String(filled);
+    $('statUnfilled').textContent = String(Math.max(0, total - filled));
+    $('statRejected').textContent = String(rejected);
+    const pct = total ? Math.round(filled / total * 100) : 0;
+    $('statPct').textContent = pct + '%';
+    $('progressBar').style.width = pct + '%';
+  }
+  function fillSelect(select, values, placeholder) {
+    const cur = select.value;
+    select.innerHTML = '<option value="">' + esc(placeholder) + '</option>' + values.map(function (v) {
+      return '<option value="' + esc(v) + '">' + esc(v) + '</option>';
+    }).join('');
+    select.value = values.indexOf(cur) >= 0 ? cur : '';
+  }
+  function uniqueNcValues(key, deptFilter) {
+    const seen = {};
+    const arr = [];
+    state.ncs.forEach(function (nc) {
+      if (deptFilter && (nc.resp_dept || '') !== deptFilter) return;
+      const v = String(nc[key] || '').trim();
+      if (v && !seen[v]) { seen[v] = true; arr.push(v); }
+    });
+    return arr;
+  }
+  function initFilters() {
+    fillSelect($('filterDept'), uniqueNcValues('resp_dept', ''), '全部部门');
+    fillSelect($('filterPerson'), uniqueNcValues('resp_person', $('filterDept').value), '全部责任人');
+  }
+  function refreshPersonOptions() {
+    fillSelect($('filterPerson'), uniqueNcValues('resp_person', $('filterDept').value), '全部责任人');
+  }
+  function applyFilters() {
+    const dept = $('filterDept').value;
+    const person = $('filterPerson').value;
+    const status = $('filterStatus').value;
+    let shown = 0;
+    state.ncs.forEach(function (nc) {
+      const entry = dom[nc.nc_id];
+      if (!entry || !entry.card) return;
+      const ok = (!dept || (nc.resp_dept || '') === dept)
+        && (!person || (nc.resp_person || '') === person)
+        && (!status || getStatus(nc.nc_id) === status);
+      entry.card.hidden = !ok;
+      if (ok) shown += 1;
+    });
+    $('filterCount').textContent = '显示 ' + shown + ' / ' + state.ncs.length + ' 项';
+    $('emptyFilter').hidden = !(state.ncs.length > 0 && shown === 0);
+  }
+
+  // ------------------------------------------------------------------ 渲染卡片
+  function linkLabel(nc) {
+    if (nc.linked_item_no === null || nc.linked_item_no === undefined) return '未关联检查项';
+    let label = '关联检查项 第 ' + nc.linked_item_no + ' 项';
+    if (nc.linked_sub_id) label += ' · 子项 ' + nc.linked_sub_id;
+    return label;
+  }
+  function severityClass(sev) {
+    return { '严重': 'sev-critical', '一般': 'sev-normal', '观察项': 'sev-observation' }[sev] || 'sev-normal';
+  }
+  function dueHtml(nc) {
+    if (!nc.due_date) return '<span class="due-chip">整改截止：未设定</span>';
+    const today = todayISO();
+    const overdue = nc.due_date < today;
+    if (!overdue) return '<span class="due-chip">整改截止：' + esc(nc.due_date) + '</span>';
+    const days = daysBetween(nc.due_date, today);
+    return '<span class="due-chip overdue">整改截止：' + esc(nc.due_date) + '（已超期' + (days > 0 ? days + '天' : '') + '）</span>';
+  }
+  function beforePhotosHtml(nc) {
+    const photos = Array.isArray(nc.photos_before) ? nc.photos_before : [];
+    if (!photos.length) return '<div class="no-photo">检查时未上传整改前现场照片</div>';
+    return '<div class="photo-grid" data-before-grid>' + photos.map(function (p, i) {
+      return '<button type="button" class="photo-tile" data-before-index="' + i + '" title="点击放大查看">'
+        + '<img src="' + esc(p.data) + '" alt="' + esc(p.filename) + '">'
+        + '<span>' + esc(p.filename) + '</span></button>';
+    }).join('') + '</div>';
+  }
+  function cardHtml(nc) {
+    const id = nc.nc_id;
+    const r = state.rects[id];
+    const rejected = isRejected(nc);
+    const today = todayISO();
+    const dateVal = r.finish_date || today;
+    const rejectBanner = rejected
+      ? '<div class="reject-banner"><strong>上轮评审驳回意见</strong><span>' + esc((nc.review && nc.review.comment) || '（审核员未填写具体驳回意见，请对照整改要求重新完善）') + '</span></div>'
+      : '';
+    const stateChip = rejected
+      ? '<span class="state-chip rejected">上轮评审驳回 · 需重改</span>'
+      : '<span class="state-chip pending">待整改 / 待评审</span>';
+    return ''
+      + '<article class="nc-card" data-nc-id="' + esc(id) + '">'
+      + '  <div class="nc-head">'
+      + '    <div class="nc-head-left"><span class="nc-id">' + esc(id) + '</span><span class="sev-pill ' + severityClass(nc.severity) + '">' + esc(nc.severity || '一般') + '</span><span class="nc-link">' + esc(linkLabel(nc)) + '</span></div>'
+      + '    <div class="nc-head-right">' + dueHtml(nc) + stateChip + '</div>'
+      + '  </div>'
+      + rejectBanner
+      + '  <div class="nc-body">'
+      + '    <section class="evidence-pane">'
+      + '      <div class="pane-title"><h3>问题描述与现场证据</h3></div>'
+      + '      <div class="desc-box' + (nc.description ? '' : ' empty') + '">' + esc(nc.description || '（未填写问题描述）') + '</div>'
+      + '      <div class="evidence-meta"><span>责任部门：<b>' + esc(nc.resp_dept || '未指定') + '</b></span><span>责任人：<b>' + esc(nc.resp_person || '未指定') + '</b></span></div>'
+      + '      <div class="section-label">整改前现场照片（点击放大）</div>'
+      + beforePhotosHtml(nc)
+      + '    </section>'
+      + '    <section class="form-pane">'
+      + '      <div class="pane-title"><h3>极简整改填报</h3><span class="fill-chip" data-fill-chip></span></div>'
+      + '      <div class="field">'
+      + '        <label for="measures-' + esc(id) + '">整改措施说明 <small>请写明纠正 / 纠正措施及验证情况</small></label>'
+      + '        <textarea class="textarea" id="measures-' + esc(id) + '" data-field="measures" placeholder="例如：已收回散落产品并定置摆放，工装重新标识，对班组进行 6S 定置管理培训…">' + esc(r.measures) + '</textarea>'
+      + '      </div>'
+      + '      <div class="form-row-2">'
+      + '        <div class="field">'
+      + '          <label for="date-' + esc(id) + '">整改完成日期</label>'
+      + '          <input class="input" type="date" id="date-' + esc(id) + '" data-field="finish-date" value="' + esc(dateVal) + '">'
+      + '        </div>'
+      + '        <div class="field">'
+      + '          <label>上传整改后对比照片 <small>可多张</small></label>'
+      + '          <div class="upload-box">'
+      + '            <label class="upload-btn" role="button" tabindex="0" aria-label="选择要上传的整改后对比照片，可多选"><input type="file" accept="image/*" multiple tabindex="-1" data-field="photo-input">＋ 选择照片</label>'
+      + '            <span class="upload-hint">原生 Canvas 自动压缩至最长边 ' + MAX_SIDE + 'px、JPEG ' + JPEG_QUALITY + '</span>'
+      + '          </div>'
+      + '        </div>'
+      + '      </div>'
+      + '      <div class="after-grid" data-after-grid></div>'
+      + '      <div class="section-label">责任人电子签名</div>'
+      + '      <div class="sign-block">'
+      + '        <div class="sign-head"><strong>手写签名板</strong><small>在下方框内手写签名后点击“保存签名”；支持清除重写</small></div>'
+      + '        <div class="sign-saved" data-sign-saved hidden><img data-sign-preview alt="责任人电子签名"><span>已保存手写签名</span><button type="button" data-act="remove-sign">移除签名</button></div>'
+      + '        <div class="sign-plain" data-sign-plain hidden></div>'
+      + '        <canvas class="sign-canvas" width="600" height="180" data-field="sign-canvas" aria-label="责任人手写签名板"></canvas>'
+      + '        <div class="sign-actions">'
+      + '          <button type="button" class="btn primary" data-act="sign-save">保存签名</button>'
+      + '          <button type="button" class="btn ghost" data-act="sign-clear">清除画板重写</button>'
+      + '        </div>'
+      + '      </div>'
+      + '    </section>'
+      + '  </div>'
+      + '</article>';
+  }
+  function renderCards() {
+    const container = $('cards');
+    Object.keys(dom).forEach(function (k) { delete dom[k]; });
+    if (!state.ncs.length) {
+      container.innerHTML = '<div class="empty-all">当前整改分发包中没有待整改的 NC。</div>';
+      return;
+    }
+    container.innerHTML = state.ncs.map(cardHtml).join('');
+    state.ncs.forEach(function (nc) { bindCard(nc); });
+  }
+  function updateAfterGrid(id) {
+    const entry = dom[id];
+    if (!entry) return;
+    const photos = state.rects[id].photos_after || [];
+    if (!photos.length) {
+      entry.afterGrid.innerHTML = '<div class="after-empty">尚未上传整改后照片（可一次选择多张）</div>';
+      return;
+    }
+    entry.afterGrid.innerHTML = photos.map(function (p, i) {
+      return '<div class="after-photo">'
+        + '<img src="' + esc(p.data) + '" alt="' + esc(p.filename) + '" data-zoom-after="' + i + '" title="点击放大预览">'
+        + '<button type="button" class="photo-remove" data-remove-index="' + i + '" title="移除这张照片">×</button>'
+        + '<span class="after-name">' + esc(p.filename) + '</span></div>';
+    }).join('');
+  }
+  function updateSignatureUi(id) {
+    const entry = dom[id];
+    if (!entry) return;
+    const sign = state.rects[id].resp_sign || '';
+    const isImg = sign.indexOf('data:image/') === 0;
+    if (isImg) {
+      entry.signSaved.hidden = false;
+      entry.signPreview.src = sign;
+      entry.signPlain.hidden = true;
+      entry.signPlain.textContent = '';
+    } else {
+      entry.signSaved.hidden = true;
+      entry.signPreview.removeAttribute('src');
+      if (sign.trim()) {
+        entry.signPlain.hidden = false;
+        entry.signPlain.textContent = '已有确认信息：' + sign;
+      } else {
+        entry.signPlain.hidden = true;
+        entry.signPlain.textContent = '';
+      }
+    }
+  }
+  function updateCardFill(id) {
+    const entry = dom[id];
+    if (!entry) return;
+    const filled = hasContent(state.rects[id]);
+    entry.fillChip.textContent = filled ? '已填' : '未填';
+    entry.fillChip.classList.toggle('filled', filled);
+  }
+  function onRectChanged(id, immediate) {
+    updateCardFill(id);
+    updateOverview();
+    applyFilters();
+    if (immediate) persistNow(); else schedulePersist();
+  }
+
+  // ------------------------------------------------------------------ 图片压缩与上传
+  async function loadBitmap(file) {
+    if (typeof createImageBitmap === 'function') {
+      try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (err) { /* 回退 Image */ }
+    }
+    return await new Promise(function (resolve, reject) {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = function () { setTimeout(function () { URL.revokeObjectURL(url); }, 1500); resolve(img); };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('图片解码失败')); };
+      img.src = url;
+    });
+  }
+  async function compressImage(file) {
+    if (file && file.type && file.type.indexOf('image/') !== 0) throw new Error('不是图片文件');
+    const bmp = await loadBitmap(file);
+    const w = bmp.width || bmp.naturalWidth || 0;
+    const h = bmp.height || bmp.naturalHeight || 0;
+    if (!w || !h) throw new Error('图片尺寸无效');
+    const scale = Math.min(1, MAX_SIDE / Math.max(w, h));
+    const cw = Math.max(1, Math.round(w * scale));
+    const ch = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.drawImage(bmp, 0, 0, cw, ch);
+    if (bmp && typeof bmp.close === 'function') { try { bmp.close(); } catch (err) { /* ignore */ } }
+    return canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+  }
+  async function handleFiles(id, files) {
+    const r = state.rects[id];
+    const entry = dom[id];
+    const remaining = MAX_PHOTOS - r.photos_after.length;
+    if (remaining <= 0) {
+      toast('每张 NC 最多上传 ' + MAX_PHOTOS + ' 张整改后照片，请先移除不需要的照片。', 'warn', 4200);
+      return;
+    }
+    const list = Array.from(files || []).slice(0, remaining);
+    if ((files || []).length > remaining) {
+      toast('每张 NC 最多 ' + MAX_PHOTOS + ' 张，超出部分已忽略。', 'warn', 4200);
+    }
+    let added = 0;
+    let failed = 0;
+    for (let i = 0; i < list.length; i += 1) {
+      try {
+        const dataUrl = await compressImage(list[i]);
+        r.photos_after.push({ id: newPhotoId(), filename: cleanFileName(list[i].name), mime: 'image/jpeg', caption: '', data: dataUrl });
+        added += 1;
+      } catch (err) {
+        failed += 1;
+      }
+    }
+    if (added) {
+      if (!r.finish_date) r.finish_date = (entry && entry.date.value) || todayISO();
+      markTouched(id);
+      updateAfterGrid(id);
+      onRectChanged(id, true);
+      toast('已压缩并添加 ' + added + ' 张整改后照片（最长边 ≤' + MAX_SIDE + 'px，JPEG ' + JPEG_QUALITY + '）。', 'success', 3000);
+    }
+    if (failed) toast(failed + ' 个文件无法识别为图片，已跳过。', 'warn', 3600);
+  }
+
+  // ------------------------------------------------------------------ 照片放大弹窗
+  let photoModalOpener = null;
+  function openPhotoModal(src, caption) {
+    if (!src) return;
+    photoModalOpener = document.activeElement;
+    $('photoModalImg').src = src;
+    $('photoModalCap').textContent = caption || '';
+    $('photoModal').hidden = false;
+    try { $('photoModalClose').focus({ preventScroll: true }); } catch (err) { $('photoModalClose').focus(); }
+  }
+  function closePhotoModal() {
+    if ($('photoModal').hidden) return;
+    $('photoModal').hidden = true;
+    $('photoModalImg').removeAttribute('src');
+    const opener = photoModalOpener;
+    photoModalOpener = null;
+    if (opener && document.contains(opener) && typeof opener.focus === 'function') {
+      try { opener.focus({ preventScroll: true }); } catch (err) { opener.focus(); }
+    }
+  }
+
+  // ------------------------------------------------------------------ 单个卡片事件绑定
+  function bindCard(nc) {
+    const id = nc.nc_id;
+    const r = state.rects[id];
+    const card = document.querySelector('.nc-card[data-nc-id="' + id + '"]');
+    if (!card) return;
+    const entry = {
+      card: card,
+      measures: card.querySelector('[data-field="measures"]'),
+      date: card.querySelector('[data-field="finish-date"]'),
+      fileInput: card.querySelector('[data-field="photo-input"]'),
+      afterGrid: card.querySelector('[data-after-grid]'),
+      fillChip: card.querySelector('[data-fill-chip]'),
+      signCanvas: card.querySelector('[data-field="sign-canvas"]'),
+      signSaved: card.querySelector('[data-sign-saved]'),
+      signPreview: card.querySelector('[data-sign-preview]'),
+      signPlain: card.querySelector('[data-sign-plain]'),
+      signHasInk: false,
+      drawing: false,
+    };
+    dom[id] = entry;
+    const ctx = entry.signCanvas.getContext('2d');
+    ctx.strokeStyle = '#102a43';
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    updateAfterGrid(id);
+    updateSignatureUi(id);
+    updateCardFill(id);
+
+    entry.measures.addEventListener('input', function () {
+      r.measures = entry.measures.value;
+      if (r.measures.trim() && !r.finish_date) r.finish_date = entry.date.value || todayISO();
+      markTouched(id);
+      onRectChanged(id, false);
+    });
+    entry.date.addEventListener('change', function () {
+      r.finish_date = entry.date.value;
+      markTouched(id);
+      onRectChanged(id, true);
+    });
+    entry.date.addEventListener('input', function () {
+      r.finish_date = entry.date.value;
+      markTouched(id);
+      schedulePersist();
+    });
+    entry.fileInput.addEventListener('change', function (e) {
+      const files = Array.from(e.target.files || []);
+      e.target.value = '';
+      if (files.length) handleFiles(id, files);
+    });
+
+    // 整改前照片点击放大
+    const beforeGrid = card.querySelector('[data-before-grid]');
+    if (beforeGrid) {
+      beforeGrid.addEventListener('click', function (e) {
+        const btn = e.target.closest('[data-before-index]');
+        if (!btn) return;
+        const photo = (nc.photos_before || [])[Number(btn.getAttribute('data-before-index'))];
+        if (photo) openPhotoModal(photo.data, '整改前现场照片 · ' + photo.filename);
+      });
+    }
+
+    // 整改后照片：放大 / 移除
+    entry.afterGrid.addEventListener('click', function (e) {
+      const rm = e.target.closest('[data-remove-index]');
+      if (rm) {
+        const idx = Number(rm.getAttribute('data-remove-index'));
+        if (idx >= 0 && idx < r.photos_after.length) {
+          const removed = r.photos_after.splice(idx, 1)[0];
+          markTouched(id);
+          updateAfterGrid(id);
+          onRectChanged(id, true);
+          toast('已移除整改后照片：' + (removed ? removed.filename : ''), 'info', 2200);
+        }
+        return;
+      }
+      const zoom = e.target.closest('[data-zoom-after]');
+      if (zoom) {
+        const idx = Number(zoom.getAttribute('data-zoom-after'));
+        const photo = r.photos_after[idx];
+        if (photo) openPhotoModal(photo.data, '整改后对比照片 · ' + photo.filename);
+      }
+    });
+
+    // 手写签名板
+    function pos(e) {
+      const rect = entry.signCanvas.getBoundingClientRect();
+      return {
+        x: (e.clientX - rect.left) * entry.signCanvas.width / Math.max(1, rect.width),
+        y: (e.clientY - rect.top) * entry.signCanvas.height / Math.max(1, rect.height),
+      };
+    }
+    entry.signCanvas.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      try { entry.signCanvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      entry.drawing = true;
+      const p = pos(e);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x + 0.01, p.y + 0.01);
+      ctx.stroke();
+      entry.signHasInk = true;
+    });
+    entry.signCanvas.addEventListener('pointermove', function (e) {
+      if (!entry.drawing) return;
+      e.preventDefault();
+      const p = pos(e);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    });
+    function endStroke() { entry.drawing = false; }
+    entry.signCanvas.addEventListener('pointerup', endStroke);
+    entry.signCanvas.addEventListener('pointercancel', endStroke);
+    entry.signCanvas.addEventListener('lostpointercapture', endStroke);
+
+    card.querySelector('[data-act="sign-clear"]').addEventListener('click', function () {
+      ctx.clearRect(0, 0, entry.signCanvas.width, entry.signCanvas.height);
+      entry.signHasInk = false;
+      entry.drawing = false;
+    });
+    card.querySelector('[data-act="sign-save"]').addEventListener('click', function () {
+      if (!entry.signHasInk) {
+        toast('请先在签名框内手写签名，再点击“保存签名”。', 'warn', 3200);
+        return;
+      }
+      r.resp_sign = entry.signCanvas.toDataURL('image/png');
+      if (!r.finish_date) r.finish_date = entry.date.value || todayISO();
+      markTouched(id);
+      updateSignatureUi(id);
+      onRectChanged(id, true);
+      toast('责任人电子签名已保存。', 'success', 2400);
+    });
+    card.querySelector('[data-act="remove-sign"]').addEventListener('click', function () {
+      r.resp_sign = '';
+      markTouched(id);
+      updateSignatureUi(id);
+      onRectChanged(id, true);
+      toast('已移除责任人电子签名。', 'info', 2400);
+    });
+    entry.signPreview.addEventListener('click', function () {
+      if (r.resp_sign && r.resp_sign.indexOf('data:image/') === 0) openPhotoModal(r.resp_sign, '责任人电子签名');
+    });
+  }
+
+  // ------------------------------------------------------------------ 回执构建与导出
+  function buildReceipt(scope) {
+    const entries = [];
+    state.order.forEach(function (id) {
+      const nc = state.ncMap[id];
+      const r = state.rects[id];
+      const content = hasContent(r);
+      let include = false;
+      if (scope === 'all') include = true;
+      else if (scope === 'nonempty') include = content;
+      else include = !!state.touched[id];
+      if (!include) return;
+      const finish = r.finish_date || (content ? todayISO() : '');
+      entries.push({
+        nc_id: id,
+        resp_dept: nc.resp_dept || '',
+        resp_person: nc.resp_person || '',
+        measures: (r.measures || '').trim(),
+        finish_date: finish,
+        photos_after: (r.photos_after || []).map(function (p) {
+          return { id: p.id, filename: p.filename, mime: 'image/jpeg', caption: p.caption || '', data: p.data };
+        }),
+        resp_sign: r.resp_sign || '',
+      });
+    });
+    const depts = [];
+    entries.forEach(function (e) { if (e.resp_dept && depts.indexOf(e.resp_dept) < 0) depts.push(e.resp_dept); });
+    const exportedBy = depts.length === 1 ? depts[0] : (depts.length > 1 ? '多部门' : '');
+    return {
+      format: RECEIPT_FORMAT,
+      schema_version: '1.0',
+      record_id: DATA.record_id,
+      exported_at: new Date().toISOString(),
+      exported_by: exportedBy,
+      scope: scope,
+      rectifications: entries,
+    };
+  }
+  function buildXml(receipt) {
+    const lines = [];
+    lines.push('<?xml version="1.0" encoding="utf-8"?>');
+    lines.push('<SiteAuditRectifyReceipt format="' + RECEIPT_FORMAT + '">');
+    lines.push('  <record_id>' + xmlEsc(receipt.record_id) + '</record_id>');
+    lines.push('  <exported_at>' + xmlEsc(receipt.exported_at) + '</exported_at>');
+    lines.push('  <exported_by>' + xmlEsc(receipt.exported_by) + '</exported_by>');
+    lines.push('  <scope>' + xmlEsc(receipt.scope) + '</scope>');
+    lines.push('  <rectifications>');
+    receipt.rectifications.forEach(function (e) {
+      lines.push('    <rectification>');
+      lines.push('      <nc_id>' + xmlEsc(e.nc_id) + '</nc_id>');
+      lines.push('      <measures>' + xmlEsc(e.measures) + '</measures>');
+      lines.push('      <finish_date>' + xmlEsc(e.finish_date) + '</finish_date>');
+      lines.push('      <resp_sign>' + xmlEsc(e.resp_sign) + '</resp_sign>');
+      lines.push('      <photos_after>');
+      (e.photos_after || []).forEach(function (p) {
+        lines.push('        <photo>');
+        lines.push('          <id>' + xmlEsc(p.id) + '</id>');
+        lines.push('          <filename>' + xmlEsc(p.filename) + '</filename>');
+        lines.push('          <mime>' + xmlEsc(p.mime) + '</mime>');
+        lines.push('          <caption>' + xmlEsc(p.caption || '') + '</caption>');
+        lines.push('          <data>' + xmlEsc(p.data) + '</data>');
+        lines.push('        </photo>');
+      });
+      lines.push('      </photos_after>');
+      lines.push('    </rectification>');
+    });
+    lines.push('  </rectifications>');
+    lines.push('</SiteAuditRectifyReceipt>');
+    return lines.join('\n');
+  }
+  function safeFilePart(value) {
+    return String(value || '').replace(/[\\/:*?"<>|\s]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
+  }
+  function receiptFileName(receipt, ext) {
+    let name = '整改回执_' + DATA.record_id;
+    const dept = safeFilePart(receipt.exported_by);
+    if (dept) name += '_' + dept;
+    return name + '.' + ext;
+  }
+  function downloadText(filename, text, mime) {
+    const blob = new Blob([text], { type: mime + ';charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { document.body.removeChild(a); URL.revokeObjectURL(url); }, 1400);
+  }
+  function exportReceipt(kind) {
+    const scope = $('exportScope').value || 'filled';
+    const receipt = buildReceipt(scope);
+    if (!receipt.rectifications.length) {
+      toast('当前没有可导出的整改数据：请先填写整改措施、上传整改后照片或手写签名，或把“导出范围”改为全部 NC。', 'warn', 5600);
+      return;
+    }
+    persistNow();
+    if (kind === 'xml') {
+      const filename = receiptFileName(receipt, 'xml');
+      downloadText(filename, buildXml(receipt), 'application/xml');
+      toast('整改回执已导出：' + filename + '（共 ' + receipt.rectifications.length + ' 项 NC）。', 'success', 4200);
+    } else {
+      const filename = receiptFileName(receipt, 'json');
+      downloadText(filename, JSON.stringify(receipt, null, 2), 'application/json');
+      toast('整改回执已导出：' + filename + '（共 ' + receipt.rectifications.length + ' 项 NC）。', 'success', 4200);
+    }
+  }
+
+  // ------------------------------------------------------------------ 手动加载外部回执
+  function normalizeExternalPhoto(p) {
+    const raw = String((p && p.data) || '').trim();
+    let data = raw;
+    if (data && data.indexOf('data:image/') !== 0) {
+      data = 'data:image/jpeg;base64,' + data.replace(/\s+/g, '');
+    }
+    return { id: String((p && p.id) || ''), filename: cleanFileName(p && p.filename), mime: 'image/jpeg', caption: String((p && p.caption) || ''), data: data };
+  }
+  function normalizeExternalEntry(raw) {
+    const photos = Array.isArray(raw.photos_after) ? raw.photos_after.map(normalizeExternalPhoto) : [];
+    return {
+      nc_id: String(raw.nc_id || '').trim(),
+      measures: String(raw.measures || ''),
+      finish_date: String(raw.finish_date || '').trim(),
+      photos_after: photos,
+      resp_sign: String(raw.resp_sign || ''),
+    };
+  }
+  function parseJsonReceipt(text) {
+    const obj = JSON.parse(text);
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('JSON 回执根节点必须是对象');
+    if (obj.format && obj.format !== RECEIPT_FORMAT) throw new Error('回执格式标记不匹配（需要 ' + RECEIPT_FORMAT + '）');
+    if (!Array.isArray(obj.rectifications)) throw new Error('回执缺少 rectifications 列表');
+    return {
+      record_id: String(obj.record_id || '').trim(),
+      rectifications: obj.rectifications.map(normalizeExternalEntry),
+    };
+  }
+  function xmlChildText(parent, tag) {
+    if (!parent) return '';
+    const children = parent.children || [];
+    for (let i = 0; i < children.length; i += 1) {
+      if (children[i].tagName === tag) return children[i].textContent || '';
+    }
+    return '';
+  }
+  function xmlChildElement(parent, tag) {
+    if (!parent) return null;
+    const children = parent.children || [];
+    for (let i = 0; i < children.length; i += 1) {
+      if (children[i].tagName === tag) return children[i];
+    }
+    return null;
+  }
+  function parseXmlReceipt(text) {
+    const doc = new DOMParser().parseFromString(text, 'application/xml');
+    const err = doc.getElementsByTagName('parsererror');
+    if (err && err.length) throw new Error('XML 解析失败，请确认文件完整');
+    const root = doc.documentElement;
+    if (!root || root.tagName !== 'SiteAuditRectifyReceipt') throw new Error('XML 根节点不是 SiteAuditRectifyReceipt');
+    const fmt = root.getAttribute('format') || '';
+    if (fmt && fmt !== RECEIPT_FORMAT) throw new Error('回执格式标记不匹配（需要 ' + RECEIPT_FORMAT + '）');
+    const entries = [];
+    const nodes = root.getElementsByTagName('rectification');
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i];
+      const photos = [];
+      const photosNode = xmlChildElement(node, 'photos_after');
+      if (photosNode) {
+        const photoNodes = photosNode.children || [];
+        for (let j = 0; j < photoNodes.length; j += 1) {
+          const pn = photoNodes[j];
+          if (pn.tagName !== 'photo') continue;
+          photos.push({
+            id: xmlChildText(pn, 'id'),
+            filename: xmlChildText(pn, 'filename'),
+            mime: xmlChildText(pn, 'mime'),
+            caption: xmlChildText(pn, 'caption'),
+            data: xmlChildText(pn, 'data'),
+          });
+        }
+      }
+      entries.push(normalizeExternalEntry({
+        nc_id: xmlChildText(node, 'nc_id'),
+        measures: xmlChildText(node, 'measures'),
+        finish_date: xmlChildText(node, 'finish_date'),
+        resp_sign: xmlChildText(node, 'resp_sign'),
+        photos_after: photos,
+      }));
+    }
+    return { record_id: xmlChildText(root, 'record_id').trim(), rectifications: entries };
+  }
+  async function loadExternalFile(file) {
+    if (!file) return;
+    let text = '';
+    try { text = await file.text(); } catch (err) { toast('读取文件失败，请重试。', 'error'); return; }
+    try {
+      const lower = String(file.name || '').toLowerCase();
+      const receipt = (lower.slice(-4) === '.xml' || text.trim().charAt(0) === '<') ? parseXmlReceipt(text) : parseJsonReceipt(text);
+      if (receipt.record_id !== DATA.record_id) {
+        throw new Error('回执属于报告 ' + (receipt.record_id || '（空）') + '，与当前分发包 ' + DATA.record_id + ' 不一致');
+      }
+      let applied = 0;
+      let skippedEmpty = 0;
+      let skippedUnknown = 0;
+      receipt.rectifications.forEach(function (entry) {
+        if (!entry.nc_id || !state.ncMap[entry.nc_id]) { skippedUnknown += 1; return; }
+        if (!(entry.measures || entry.finish_date || (entry.photos_after && entry.photos_after.length) || entry.resp_sign)) { skippedEmpty += 1; return; }
+        state.rects[entry.nc_id] = normalizeRect({
+          measures: entry.measures,
+          finish_date: entry.finish_date,
+          photos_after: entry.photos_after,
+          resp_sign: entry.resp_sign,
+        });
+        state.touched[entry.nc_id] = true;
+        applied += 1;
+      });
+      if (!applied) {
+        toast('外部回执中没有可合并的整改数据（空白 ' + skippedEmpty + ' 项，未知 NC ' + skippedUnknown + ' 项）。', 'info', 4600);
+        return;
+      }
+      persistNow();
+      renderCards();
+      updateOverview();
+      refreshPersonOptions();
+      applyFilters();
+      let msg = '已加载 ' + file.name + '：合并 ' + applied + ' 张 NC 的整改数据';
+      if (skippedEmpty) msg += '，跳过空白 ' + skippedEmpty + ' 项';
+      if (skippedUnknown) msg += '，忽略未知 NC ' + skippedUnknown + ' 项';
+      toast(msg + '。', 'success', 5200);
+    } catch (err) {
+      toast('加载外部回执失败：' + (err && err.message ? err.message : '文件格式不正确'), 'error', 6200);
+    }
+  }
+
+  // ------------------------------------------------------------------ 全局事件与启动
+  function bindGlobal() {
+    $('filterDept').addEventListener('change', function () { refreshPersonOptions(); applyFilters(); });
+    $('filterPerson').addEventListener('change', applyFilters);
+    $('filterStatus').addEventListener('change', applyFilters);
+    $('btnResetFilter').addEventListener('click', function () {
+      $('filterDept').value = '';
+      refreshPersonOptions();
+      $('filterPerson').value = '';
+      $('filterStatus').value = '';
+      applyFilters();
+    });
+    $('btnExportJson').addEventListener('click', function () { exportReceipt('json'); });
+    $('btnExportXml').addEventListener('click', function () { exportReceipt('xml'); });
+    $('loadReceiptInput').addEventListener('change', function (e) {
+      const file = (e.target.files || [])[0];
+      e.target.value = '';
+      if (file) loadExternalFile(file);
+    });
+    $('btnRevertDraft').addEventListener('click', function () {
+      if (!window.confirm('将清除本机浏览器暂存并恢复为分发包初始内容，尚未导出回执的修改会丢失。是否继续？')) return;
+      try { localStorage.removeItem(STORAGE_KEY); } catch (err) { /* ignore */ }
+      location.reload();
+    });
+    $('photoModalClose').addEventListener('click', closePhotoModal);
+    $('photoModal').addEventListener('click', function (e) { if (e.target === $('photoModal')) closePhotoModal(); });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !$('photoModal').hidden) { closePhotoModal(); return; }
+      // 照片放大弹窗打开时：焦点保持在关闭按钮上（唯一的可交互控件）
+      if (e.key === 'Tab' && !$('photoModal').hidden) { e.preventDefault(); $('photoModalClose').focus(); return; }
+      // 键盘可触发以 label 实现的文件选择按钮（Enter / 空格）
+      if (e.key === 'Enter' || e.key === ' ') {
+        const t = e.target;
+        if (t && t.matches && t.matches('label.file-btn[role="button"], label.upload-btn[role="button"]')) {
+          e.preventDefault();
+          t.click();
+        }
+      }
+    });
+    window.addEventListener('pagehide', function () { if (persistTimer) persistNow(); });
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden' && persistTimer) persistNow(); });
+  }
+
+  function init() {
+    state.ncs = Array.isArray(DATA.ncs) ? DATA.ncs : [];
+    state.order = state.ncs.map(function (n) { return n.nc_id; });
+    state.ncMap = {};
+    state.ncs.forEach(function (nc) {
+      state.ncMap[nc.nc_id] = nc;
+      state.rects[nc.nc_id] = normalizeRect(nc.rectification);
+      state.touched[nc.nc_id] = false;
+    });
+    restoreDraft();
+    renderHeader();
+    initFilters();
+    renderCards();
+    bindGlobal();
+    updateOverview();
+    applyFilters();
+    if (state.restoredDraft) $('draftTip').hidden = false;
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
+</script>
+</body>
+</html>

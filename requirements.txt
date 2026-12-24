@@ -1,0 +1,35 @@
+# SiteAudit Local runtime dependencies (Windows 11 / Python 3.11+)
+# Run start.bat to create .venv and install these packages automatically.
+# Keep this file ASCII-only so pip can parse it on any Windows code page.
+
+# Web service
+fastapi>=0.115.0,<1.0.0
+uvicorn[standard]>=0.30.0,<1.0.0
+python-multipart>=0.0.9,<1.0.0
+pydantic>=2.7.0,<3.0.0
+
+# Checklist template parsing
+python-docx>=1.1.0,<2.0.0
+openpyxl>=3.1.2,<4.0.0
+pdfplumber>=0.11.0,<1.0.0
+
+# Word mail-merge export / PDF export
+docxtpl>=0.18.0,<1.0.0
+docx2pdf>=0.1.8,<1.0.0
+Pillow>=10.3.0,<14.0.0
+reportlab>=4.2.0,<6.0.0
+
+# JSON <-> XML archive
+xmltodict>=0.13.0,<2.0.0
+
+# Phase 2: local self-signed HTTPS certificate generation (mobile PWA)
+cryptography>=41.0.0
+
+# Phase 3: local offline AI (pure on-device inference, no cloud API)
+# RapidOCR (onnxruntime CPU) for certificate / label / meter OCR and fast paper-record transcription
+rapidocr-onnxruntime>=1.3.24,<2.0.0
+# Local Ollama HTTP client (/api/tags, /api/chat) with trust_env=False (never uses system proxy)
+httpx>=0.27.0,<1.0.0
+# Pillow is already declared above for Word/PDF export; AI image preprocessing reuses it
+# Phase 4.1: enumerate network interfaces (WLAN / hotspot / virtual adapters) for mobile QR link detection
+psutil>=5.9.0,<8.0.0

@@ -1,0 +1,42 @@
+{
+  "name": "SiteAudit Local 现场检查",
+  "short_name": "SiteAudit",
+  "description": "生产现场过程监督检查离线采集端：断网打分、拆解子问题、拍照留证、手写签字与数据回传。",
+  "lang": "zh-CN",
+  "id": "/mobile/",
+  "start_url": "/mobile/",
+  "scope": "/mobile/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#14252d",
+  "background_color": "#f3f0e9",
+  "categories": ["business", "productivity"],
+  "icons": [
+    {
+      "src": "/static/mobile/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/mobile/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/mobile/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "开始现场检查",
+      "short_name": "现场检查",
+      "url": "/mobile/",
+      "icons": [{ "src": "/static/mobile/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}
