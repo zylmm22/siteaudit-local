@@ -15,8 +15,6 @@
 """
 from __future__ import annotations
 
-from urllib.parse import quote
-
 from fastapi import APIRouter, File, UploadFile
 from fastapi.responses import Response
 
@@ -24,11 +22,7 @@ from config import MAX_RECEIPT_UPLOAD
 from services.errors import ServiceError, ValidationError
 from services.receipts import merge_receipts
 from services.rectify_export import rectify_html_filename, render_rectify_html
-from services.storage import Storage
-
-
-def _content_disposition(filename: str, ascii_fallback: str) -> str:
-    return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quote(filename)}"
+from services.storage import Storage, content_disposition
 
 
 def build_rectify_router(storage: Storage) -> APIRouter:
@@ -43,7 +37,7 @@ def build_rectify_router(storage: Storage) -> APIRouter:
             content=html.encode("utf-8"),
             media_type="text/html; charset=utf-8",
             headers={
-                "Content-Disposition": _content_disposition(filename, f"rectify_task_{record_id}.html"),
+                "Content-Disposition": content_disposition(filename, f"rectify_task_{record_id}.html"),
                 "Cache-Control": "no-store",
                 "X-SiteAudit-Format": "rectify-html",
             },

@@ -266,6 +266,12 @@ def _validate_signature(resp_sign: str) -> None:
 
 
 def merge_receipts(storage: Storage, record_id: str, files: list[tuple[str, bytes]]) -> dict:
+    """在存储写锁内串行合并回执，避免与 PC 保存/手机回传/AI 写回交叉覆盖。"""
+    with storage._write_lock:
+        return _merge_receipts_locked(storage, record_id, files)
+
+
+def _merge_receipts_locked(storage: Storage, record_id: str, files: list[tuple[str, bytes]]) -> dict:
     """把一份或多份整改回执智能合并进指定记录并保存。
 
     返回 ``{ok, record_id, applied_count, applied_nc_ids, files:[...], record}``；

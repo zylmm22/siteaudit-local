@@ -22,7 +22,13 @@ from services.storage import Storage  # noqa: E402
 
 @pytest.fixture(scope="session")
 def sample_pdf_path() -> Path:
-    files = sorted(ROOT.glob("*.pdf"))
+    # 根目录样例 PDF 可能被整理到“检查表样式/”子目录：两处都查找，避免 35 个核心用例静默 skip
+    preferred_name = "《生产过程监督检查考核办法》表单(1).pdf"
+    sub_dir = ROOT / "检查表样式"
+    for cand in (ROOT / preferred_name, sub_dir / preferred_name):
+        if cand.is_file():
+            return cand
+    files = sorted(ROOT.glob("*.pdf")) or (sorted(sub_dir.glob("*过程监督检查*.pdf")) if sub_dir.is_dir() else [])
     if not files:
         pytest.skip("未找到样例检查表 PDF")
     return files[0]

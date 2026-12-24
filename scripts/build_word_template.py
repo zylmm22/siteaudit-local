@@ -354,7 +354,7 @@ def build_template(out_path: Path = OUT_PATH) -> Path:
         ("{{ item.item_no }}", WD_ALIGN_PARAGRAPH.CENTER, 10, 70, 70),
         ("{{ item.score }}", WD_ALIGN_PARAGRAPH.CENTER, 10, 60, 60),
         ("{{ item.item_text }}", WD_ALIGN_PARAGRAPH.LEFT, 10, 100, 90),
-        ("{{ item.record_text }}", WD_ALIGN_PARAGRAPH.LEFT, 10, 100, 90),
+        ("{{ item.record_text }}\n{{ item.item_photo }}", WD_ALIGN_PARAGRAPH.LEFT, 10, 100, 90),
         ("{{ item.resp_dept }}", WD_ALIGN_PARAGRAPH.CENTER, 9.5, 50, 50),
         ("{{ item.resp_person }}", WD_ALIGN_PARAGRAPH.CENTER, 9.5, 50, 50),
     ]
@@ -544,7 +544,7 @@ def build_template(out_path: Path = OUT_PATH) -> Path:
         "{{ p.description_text }}",
         "{{ p.measures_text }}",
         "{{ p.orig_review_text }}",
-        "{{ p.onsite_text }}",
+        "{{ p.onsite_text }}\n{{ p.onsite_photo_img }}",
     ]
     for idx, placeholder in enumerate(p_values):
         cell = p_data.cells[idx]

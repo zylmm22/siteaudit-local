@@ -15,6 +15,22 @@
     return typeof value === 'string' && value.indexOf(DATA_IMG) === 0;
   };
 
+  const TOKEN_KEY = 'siteaudit_mobile_token';
+  M.getAuthToken = function () {
+    try { return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; }
+  };
+  M.setAuthToken = function (token) {
+    const t = String(token || '').trim();
+    if (!t) return;
+    try { sessionStorage.setItem(TOKEN_KEY, t); localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* 隐私模式忽略 */ }
+  };
+  M.authHeaders = function (extra) {
+    const headers = Object.assign({}, extra || {});
+    const token = M.getAuthToken();
+    if (token) headers['X-SiteAudit-Token'] = token;
+    return headers;
+  };
+
   M.pad = function (n) {
     return String(n).padStart(2, '0');
   };

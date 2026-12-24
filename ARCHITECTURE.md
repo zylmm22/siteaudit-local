@@ -31,7 +31,7 @@ SiteAudit Local 是生产现场过程监督检查与不符合项（NC）整改�
 | 手写签名板（四个签字角色） | 已实现 | `signature-pad.js`、`docx_exporter.py` |
 | JSON / XML 自包含归档导入导出（照片 Base64） | 已实现 | `services/archive.py` |
 | Word 套打 + 附件《不符合项（NC）及整改闭环追踪表》（第 4 阶段升级为整改前后对比并排图 + 电子签名 + 评审闭环） | 已实现 | `services/docx_exporter.py`、`templates/check_record_template.docx` |
-| PDF 导出：优先 Word `docx2pdf`，失败自动回退 ReportLab 内置排版 | 已实现 | `services/pdf_exporter.py` |
+| PDF 导出：优先 Word `独立 Word COM（win32com DispatchEx）`，失败自动回退 ReportLab 内置排版 | 已实现 | `services/pdf_exporter.py` |
 | 上期归档提取未关闭 NC、新任务复查面板 | 已实现 | `services/domain.py`、`dashboard.js`、`record-editor.js` |
 | 模板与记录的本地增删改查、归档导入覆盖确认 | 已实现 | `app.py`、`services/storage.py` |
 | 自动化测试与浏览器端到端走查 | 已通过（pytest 75 项 + 第 2/3/4 阶段 E2E 走查） | `tests/` |
@@ -105,7 +105,7 @@ SiteAudit Local 是生产现场过程监督检查与不符合项（NC）整改�
 | 归档 | JSON（内嵌 Base64）、XML（xmltodict + 类型标记） | 双向无损、跨电脑可还原 |
 | 解析 | `pdfplumber`、`python-docx`、`openpyxl` | 仅支持文本/表格型文件，扫描图片版需第 3 阶段 OCR |
 | 套打 | `docxtpl` + `python-docx` + `Pillow` | 标准 `.docx` 模板，可在 Word 中直接微调 |
-| PDF | `docx2pdf`（Windows + Word）→ ReportLab 回退 | 无 Word 也能一键出 PDF |
+| PDF | `独立 Word COM（win32com DispatchEx）`（Windows + Word）→ ReportLab 回退 | 无 Word 也能一键出 PDF |
 | 测试 | `pytest`、`httpx`、FastAPI `TestClient`、`pypdf` | `requirements-dev.txt` |
 | 本地 AI（第 3 阶段） | `rapidocr-onnxruntime`（ONNX Runtime CPU）、本机 Ollama HTTP（`httpx`，`trust_env=False`）、`Pillow` | 纯本机推理，无云端 API；仅访问回环地址；详见第 16 节 |
 | 整改端（第 4 阶段） | 服务端模板注入 + 浏览器原生 HTML5 / Canvas / localStorage / DOMParser | 生成的单个 HTML 自包含，无任何外部 JS/CSS/CDN；详见第 17 节 |
@@ -139,7 +139,7 @@ SiteAudit Local 是生产现场过程监督检查与不符合项（NC）整改�
 │   ├── presentation.py                 # Word/PDF 共用的展示上下文拼装（表头两行、document_title、照片适配）
 │   ├── archive.py                      # JSON/XML 自包含归档导出、导入、上期归档预览
 │   ├── docx_exporter.py                # docxtpl 套打、签名图片、NC 照片嵌入
-│   ├── pdf_exporter.py                 # docx2pdf 优先 + ReportLab 回退排版引擎
+│   ├── pdf_exporter.py                 # 独立 Word COM（win32com DispatchEx） 优先 + ReportLab 回退排版引擎
 │   ├── mobile_sync.py                  # 手机 ZIP / JSON+图片表单解析、照片落盘、回传结果
 │   ├── network.py                      # 修复 1：动态枚举活跃 IPv4 接口（psutil 可选，缺省回退 UDP 路由 + 主机名），过滤回环/APIPA/禁用网卡，识别并降权虚拟网卡，WLAN/热点优先
 │   ├── https_cert.py                   # 本地根 CA + SAN 服务器证书生成/复用/轮换（cryptography）
@@ -267,7 +267,7 @@ data/records/<record_id>.json ◄── PUT /api/records/{id}（normalize_record
         ├── PUT  /api/records/{id}（评审台接受/驳回/撤回结论、上期遗留快速关闭）──► normalize_record()
         ├── GET  export/json|xml  ──► 自包含归档（照片/电子签名 Base64）
         ├── GET  export/docx      ──► docxtpl 套打 + 附件《整改闭环追踪表》（前左/后右并排对比）
-        └── GET  export/pdf       ──► docx2pdf 或 ReportLab 回退（同样并排对比 + 签名图片）
+        └── GET  export/pdf       ──► 独立 Word COM（win32com DispatchEx） 或 ReportLab 回退（同样并排对比 + 签名图片）
 ```
 
 关键原则：**前端负责即时交互体验，后端 `normalize_record()` 是最终业务真相**。即使绕过前端直接 PUT、导入外部归档或导入整改回执，后端也会强制重算总分、补齐 NC、修正枚举与关闭日期。
@@ -546,7 +546,7 @@ PC 主控台默认地址：`http://127.0.0.1:8000`；手机端 HTTPS 地址：`h
 - 成功：HTTP 200 + JSON；文件导出为二进制流。
 - 业务错误：`{ "detail": "中文错误说明", "code": "error_code" }`，HTTP 400/404/409/413/422/500/503。
 - 校验错误：HTTP 422，`detail` 为可读字符串。
-- 导出响应带 `Content-Disposition: attachment; filename*=UTF-8''...`；PDF 另带 `X-PDF-Engine: docx2pdf | reportlab-fallback`。
+- 导出响应带 `Content-Disposition: attachment; filename*=UTF-8''...`；PDF 另带 `X-PDF-Engine: word-com | reportlab-fallback`。
 
 ### 6.2 系统
 
@@ -697,7 +697,7 @@ PC 主控台默认地址：`http://127.0.0.1:8000`；手机端 HTTPS 地址：`h
 
 `services/pdf_exporter.py::export_pdf(record, storage, output_dir, engine="auto")` 返回 `(pdf_path, used_engine)`：
 
-1. **Word 引擎（`docx2pdf`）**：仅 `sys.platform == "win32"` 且 `engine in ("auto","word")` 时执行。先 `render_docx()` 生成源 DOCX，再调用 `docx2pdf.convert(docx, pdf)` 走本机 Microsoft Word COM。成功即返回，`used_engine="docx2pdf"`。
+1. **Word 引擎（独立 Word COM，`win32com.client.DispatchEx("Word.Application")`）**：仅 `sys.platform == "win32"` 且 `engine in ("auto","word")` 时执行。先 `render_docx()` 生成源 DOCX，再通过独立 Word 实例打开并 `SaveAs(..., FileFormat=17)` 转 PDF（仅退出自己创建的 Word 实例，不影响用户正在编辑的 Word 文档；导出路由为同步 `def` 由线程池执行，不阻塞事件循环）。成功即返回，`used_engine="word-com"`。
 2. **回退引擎（ReportLab）**：`engine="auto"` 且 Word 不可用/转换失败，或 `engine="fallback"` 时，直接按同一套列宽、文案、附件结构排版生成 PDF，`used_engine="reportlab-fallback"`。中文优先注册本机 `simsun.ttc` / `simhei.ttf`（Windows 字体目录，WSL 兼容 `/mnt/c/Windows/Fonts`），找不到时退回 ReportLab 内置 `STSong-Light` CID 字体。
 3. **强制 Word**：`engine="word"` 在非 Windows 或 Word 失败时返回 503 与中文提示，不静默回退。
 
@@ -822,7 +822,7 @@ python -m pytest -q
 3. **in-DOM 模板不能自闭合**：见第 10 节。
 4. **`signature_images` 是 data URL**：处理签名时用 `startswith("data:" + "image/")` 判断；不要把签名图片写入 `signatures` 文本字段，XML/JSON 导出会原样保留 `signature_images`。
 5. **Word 表格标签**：`{%tr for ... %}` / `{%tr endfor %}` 必须独占一行；附件追踪表的内容行内还有 `{% for img in ... %}` 内联循环，编辑模板时不要误删。
-6. **PDF 引擎**：Linux/WSL 环境 `docx2pdf` 不可用，自动走 ReportLab；Windows 上若 Word 未激活或 COM 被占用会回退 ReportLab，可在响应头确认。需要稳定 Word 版式请确保已安装并激活 Word。
+6. **PDF 引擎**：Linux/WSL 环境 `独立 Word COM（win32com DispatchEx）` 不可用，自动走 ReportLab；Windows 上若 Word 未激活或 COM 被占用会回退 ReportLab，可在响应头确认。需要稳定 Word 版式请确保已安装并激活 Word。
 7. **文件写入**：所有 JSON 用 UTF-8、`ensure_ascii=False`、原子替换（`storage._atomic_write_json`）；不要用系统默认编码写中文内容。
 8. **数据备份**：停止服务后直接复制整个 `data/` 目录即可；`data/exports/` 只是缓存，可不备份。
 9. **依赖升级**：升级后在 Windows 上删除 `.venv` 重新运行 `start.bat`；当前版本已在 Python 3.12 + FastAPI 0.168 / docxtpl 0.20 / ReportLab 5.1 / rapidocr-onnxruntime 1.4.4（onnxruntime 1.32、opencv-python 5.1、numpy 2.5）/ httpx 0.29 环境验证。`requirements*.txt` 保持纯 ASCII 注释，避免 Windows GBK 代码页下 pip 解析失败。
@@ -863,7 +863,7 @@ python -m pytest -q
   - 回执合并以 `nc_id` 为唯一匹配键、以“非空白条目整体替换四字段”为语义：同一 NC 后导入的回执覆盖先导入的整改数据（二次提交/驳回重改即依赖此行为）；`nc_id` 不存在于当前记录的条目会被忽略并计入导入报告，不会写入 `prev_unclosed_ncs`。回执不会修改 `review`，被驳回 NC 收到新回执后仍显示“驳回重改”，需审核员在评审台复审。
   - 整改 HTML 导出范围默认“本次已填写 / 修改的 NC（推荐）”（基于本机暂存中的 `touched` 标记）；如需导出分发包内全部已有整改内容或全部 NC，请在底部“导出范围”切换为“全部已填写”或“全部 NC”。未修改的预填卡片默认不随本次回执导出，避免多部门共用一份 HTML 时互相覆盖。
   - 评审台照片对比依赖本机 `/media` 照片路径；仅复制记录 JSON 而不带 `data/images/<record_id>/` 目录会导致照片无法显示，备份/迁移请复制整个 `data/` 或使用自包含 JSON/XML 归档包。
-  - 最终 Word 对比表在照片很多或长描述时会使附件页跨页增多；同一行多张照片在 Word 单元格内自动换行，在 PDF 回退引擎中每侧每行最多 2 张。`docx2pdf` 需要本机安装并激活 Microsoft Word，COM 不可用时自动回退 ReportLab 引擎（版式略有差异）。正式发文前建议用 Word 打开检查分页。
+  - 最终 Word 对比表在照片很多或长描述时会使附件页跨页增多；同一行多张照片在 Word 单元格内自动换行，在 PDF 回退引擎中每侧每行最多 2 张。`独立 Word COM（win32com DispatchEx）` 需要本机安装并激活 Microsoft Word，COM 不可用时自动回退 ReportLab 引擎（版式略有差异）。正式发文前建议用 Word 打开检查分页。
   - 评审结论变更、撤回结论、主任务标记 `closed` 均由 PC 前端直接修改记录并保存，后端只做 `normalize_record()` 规则校验；无并发多人同时编辑同一记录的锁机制，请勿在两个浏览器窗口同时编辑同一任务。
 
 ---
@@ -1305,7 +1305,7 @@ PC 端【整改评审】对比台（rectify-review.js）
   4. `整改情况` 行：标签列 + 跨后两列三行文本 `整改措施：{{ nc.measures or '—' }}` / `整改完成日期：{{ nc.finish_date or '—' }}` / `责任方签字：{{ nc.resp_sign or '—' }}`；
   5. `评审结论` 行：标签列 + 跨后两列 `{{ nc.review_line }}`（评审结论 + 评审意见 + 关闭日期）。
 - **docx_exporter.py**：`before_imgs/after_imgs` 由 `_photos_to_inline(..., max_w_cm=5.8, max_h_cm=5.0)` 生成 `InlineImage`；内部 `_fit_image_cm(w,h,max_w,max_h)` 按原始宽高比等比缩放到框内（如 1600×600 横图 → 5.8×2.175cm；800×1600 竖图 → 2.5×5.0cm），不拉伸、不超框。渲染完成后 `_normalize_row_heights(tpl.docx)` 再次把所有 `w:trHeight` 的 `exact`/空规则改为 `atLeast` 后保存，即使使用者手工改模板时误设固定行高也不会裁切内容。`resp_sign` 为图片 data URL 时 `_signature_value(..., 2.8)` 转 PNG `InlineImage`，否则保留文字；仍保持主表与签字区逻辑不变。
-- **pdf_exporter.py 回退引擎**：同一 3 列 `Table`，`_nc_photo_cell()` 在左右单元格各生成“标题 + 图片”（同侧多图用 `[5.75cm, 5.75cm]` 2 列嵌套网格），图片按 `max_w_cm=5.8, max_h_cm=5.0` 等比适配；`_signature_inline(..., label_style=styles["nc_body"])` 在责任方签字处嵌入电子签名小表；评审结论行同文案。ReportLab 表格行随内容自动增高。Word 引擎（`docx2pdf`）直接复用新 DOCX，自动获得同样版式。
+- **pdf_exporter.py 回退引擎**：同一 3 列 `Table`，`_nc_photo_cell()` 在左右单元格各生成“标题 + 图片”（同侧多图用 `[5.75cm, 5.75cm]` 2 列嵌套网格），图片按 `max_w_cm=5.8, max_h_cm=5.0` 等比适配；`_signature_inline(..., label_style=styles["nc_body"])` 在责任方签字处嵌入电子签名小表；评审结论行同文案。ReportLab 表格行随内容自动增高。Word 引擎（`独立 Word COM（win32com DispatchEx）`）直接复用新 DOCX，自动获得同样版式。
 - **`presentation.py`**：`ncs[]` 上下文继续提供 `header_text / description_text / review_line / measures / finish_date / resp_sign / before_photos / after_photos`；`after_photos` 取 `nc.photos_after` 或 `rectification.photos_after`，无需新字段。`header_text` 拆为上述两行；文档标题取 `meta.document_title`（旧记录缺失时按模板规则回退），`title_prefix_display` 回退显示模板名或“工序 / 部门”。
 
 ### 17.8 验证与交接

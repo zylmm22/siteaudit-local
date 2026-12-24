@@ -19,7 +19,7 @@ from pathlib import Path
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from services.network import get_lan_ips
@@ -78,14 +78,47 @@ def _load_cert(path: Path) -> x509.Certificate | None:
         return None
 
 
+def _load_private_key(path: Path):
+    try:
+        return serialization.load_pem_private_key(path.read_bytes(), password=None)
+    except Exception:
+        return None
+
+
+def _public_key_der(key_obj) -> bytes:
+    return key_obj.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def _signature_valid_for_cert(cert: x509.Certificate, ca_cert: x509.Certificate) -> bool:
+    """验证证书 issuer 匹配且签名确实由给定 CA 私钥对应公钥签发（而不只是主题字符串相等）。"""
+    if cert.issuer != ca_cert.subject:
+        return False
+    try:
+        ca_cert.public_key().verify(
+            cert.signature,
+            cert.tbs_certificate_bytes,
+            padding.PKCS1v15(),
+            cert.signature_hash_algorithm,
+        )
+        return True
+    except Exception:
+        return False
+
+
 def _ensure_ca(cert_dir: Path) -> tuple[x509.Certificate, object]:
     ca_cert_path = cert_dir / CA_CERT_NAME
     ca_key_path = cert_dir / CA_KEY_NAME
     ca_cert = _load_cert(ca_cert_path) if ca_cert_path.is_file() and ca_key_path.is_file() else None
     if ca_cert is not None:
+        ca_key = _load_private_key(ca_key_path)
         try:
-            if _not_after(ca_cert) > _now() + timedelta(days=30):
-                ca_key = serialization.load_pem_private_key(ca_key_path.read_bytes(), password=None)
+            if (
+                ca_key is not None
+                and _not_after(ca_cert) > _now() + timedelta(days=30)
+                and ca_cert.subject == ca_cert.issuer
+                and _public_key_der(ca_cert.public_key()) == _public_key_der(ca_key.public_key())
+                and _signature_valid_for_cert(ca_cert, ca_cert)
+            ):
                 return ca_cert, ca_key
         except Exception:
             pass
@@ -200,10 +233,15 @@ def _ensure_cert_locked(
     needs_leaf = True
     if server_cert is not None:
         try:
-            if _not_after(server_cert) > _now() + timedelta(days=7) and _leaf_covers(server_cert, dns_names, ips):
-                # 确认现有服务器证书确实由当前 CA 签发
-                if server_cert.issuer == ca_cert.subject:
-                    needs_leaf = False
+            srv_key = _load_private_key(server_key_path)
+            if (
+                srv_key is not None
+                and _public_key_der(server_cert.public_key()) == _public_key_der(srv_key.public_key())
+                and _not_after(server_cert) > _now() + timedelta(days=7)
+                and _leaf_covers(server_cert, dns_names, ips)
+                and _signature_valid_for_cert(server_cert, ca_cert)
+            ):
+                needs_leaf = False
         except Exception:
             needs_leaf = True
 

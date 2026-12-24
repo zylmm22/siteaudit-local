@@ -15,9 +15,28 @@
     return err;
   }
 
+  function storedToken() {
+    try {
+      const qs = new URLSearchParams(window.location.search);
+      const fromUrl = (qs.get('token') || '').trim();
+      if (fromUrl) {
+        sessionStorage.setItem('siteaudit_pc_token', fromUrl);
+        return fromUrl;
+      }
+      return sessionStorage.getItem('siteaudit_pc_token') || '';
+    } catch (e) { return ''; }
+  }
+
+  function withToken(headers) {
+    const out = Object.assign({}, headers || {});
+    const t = storedToken();
+    if (t) out['X-SiteAudit-Token'] = t;
+    return out;
+  }
+
   async function requestJSON(url, options) {
     const opts = Object.assign({}, options || {});
-    opts.headers = Object.assign({ Accept: 'application/json' }, opts.headers || {});
+    opts.headers = withToken(Object.assign({ Accept: 'application/json' }, opts.headers || {}));
     if (opts.body && !(opts.body instanceof FormData) && typeof opts.body !== 'string') {
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(opts.body);
@@ -39,7 +58,6 @@
 
     // ---------------- 检查表模板
     getTemplates() { return requestJSON('/api/templates'); },
-    getTemplate(id) { return requestJSON(`/api/templates/${encodeURIComponent(id)}`); },
     parseTemplate(file) {
       const fd = new FormData();
       fd.append('file', file, file.name);
@@ -108,7 +126,7 @@
       const url = `/api/export/rectify_html/${encodeURIComponent(recordId)}`;
       let res;
       try {
-        res = await fetch(url, { method: 'POST' });
+        res = await fetch(url, { method: 'POST', headers: withToken() });
       } catch (e) {
         throw new Error('无法连接本机服务，请确认 start.bat 窗口仍在运行。');
       }
@@ -129,7 +147,7 @@
       const url = `/api/records/${encodeURIComponent(recordId)}/export/${encodeURIComponent(format)}`;
       let res;
       try {
-        res = await fetch(url);
+        res = await fetch(url, { headers: withToken() });
       } catch (e) {
         throw new Error('无法连接本机服务，请确认 start.bat 窗口仍在运行。');
       }

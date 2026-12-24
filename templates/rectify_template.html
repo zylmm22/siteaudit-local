@@ -490,13 +490,13 @@ const INITIAL_DATA = /*__INITIAL_DATA__*/null;
     if (!draft || typeof draft !== 'object' || draft.record_id !== DATA.record_id || !draft.rects) return;
     let changed = false;
     state.order.forEach(function (id) {
-      if (Object.prototype.hasOwnProperty.call(draft.rects, id)) {
-        const restored = normalizeRect(draft.rects[id]);
-        const touched = !!(draft.touched && draft.touched[id]);
-        if (touched || JSON.stringify(restored) !== JSON.stringify(state.rects[id])) changed = true;
-        state.rects[id] = restored;
-        state.touched[id] = touched;
-      }
+      // 只恢复用户在本机显式修改过的条目；未修改项保留新分发包自带的最新预填内容，
+      // 避免上一轮旧草稿覆盖新一轮分发包更新后的初始数据。
+      const touched = !!(draft.touched && draft.touched[id]);
+      if (!touched || !Object.prototype.hasOwnProperty.call(draft.rects, id)) return;
+      state.rects[id] = normalizeRect(draft.rects[id]);
+      state.touched[id] = true;
+      changed = true;
     });
     state.restoredDraft = changed;
   }

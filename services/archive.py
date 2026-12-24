@@ -219,17 +219,33 @@ def _materialize_photo_list(photos: Any, record_id: str, storage: Storage) -> An
         if not isinstance(photo, dict):
             continue
         raw = _decode_photo_data(photo)
-        if raw is not None:
-            saved = storage.save_image(
-                record_id,
-                raw,
-                filename=photo.get("filename") or "photo.jpg",
-                photo_id=photo.get("id") or None,
-                caption=photo.get("caption") or "",
-            )
-            new_list.append(copy_photo_ai_meta(photo, saved))
-        else:
-            new_list.append(photo)
+        if raw is None:
+            # 没有内嵌 data：若引用的是本机其它记录目录下的照片文件，复制一份归当前记录所有，
+            # 避免删除被引用记录（整目录删除图片）时连带删掉本记录的照片。
+            try:
+                src_path = storage.resolve_photo_path(photo)
+            except ValidationError:
+                src_path = None
+            target_dir = (storage.images_dir / record_id).resolve()
+            if src_path is not None and src_path.is_file():
+                if src_path.parent == target_dir:
+                    new_list.append(photo)
+                    continue
+                try:
+                    raw = src_path.read_bytes()
+                except OSError:
+                    raw = None
+            if raw is None:
+                new_list.append(photo)
+                continue
+        saved = storage.save_image(
+            record_id,
+            raw,
+            filename=photo.get("filename") or "photo.jpg",
+            photo_id=photo.get("id") or None,
+            caption=photo.get("caption") or "",
+        )
+        new_list.append(copy_photo_ai_meta(photo, saved))
     return new_list
 
 

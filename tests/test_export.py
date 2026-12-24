@@ -105,7 +105,7 @@ def test_pdf_fallback_renders_full_document(sample_template, tmp_path, sample_ph
     rec = build_sample_record(sample_template, storage, sample_photo_bytes, signature_data_url)
     outdir = tmp_path / "exports"
     path, engine = export_pdf(rec, storage, outdir, engine="auto")
-    assert engine in ("reportlab-fallback", "docx2pdf")
+    assert engine in ("reportlab-fallback", "word-com")
     assert path.is_file() and path.stat().st_size > 20000
     assert path.read_bytes()[:5] == b"%PDF-"
     reader = PdfReader(str(path))

@@ -13,6 +13,7 @@
         loadError: '',
         saving: false,
         dirty: false,
+        editSeq: 0,
         lastSavedAt: '',
         exporting: '',
         showExportMenu: false,
@@ -96,7 +97,13 @@
         if (!list.length) return null;
         return list.find((c) => c.key === this.mobileChoiceKey) || list.find((c) => c.key === this.mobileLink.selected_key) || list[0];
       },
-      activeMobileUrl() { return this.activeMobileChoice ? this.activeMobileChoice.url : (this.mobileLink ? this.mobileLink.url : ''); },
+      activeMobileUrl() {
+        const raw = this.activeMobileChoice ? this.activeMobileChoice.url : (this.mobileLink ? this.mobileLink.url : '');
+        if (!raw) return '';
+        const token = this.mobileLink && this.mobileLink.token;
+        if (!token || /[?&]token=/.test(raw)) return raw;
+        return raw + (raw.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(token);
+      },
       activeMobileCaUrl() {
         if (!this.mobileLink) return '';
         const c = this.activeMobileChoice;
@@ -150,6 +157,7 @@
           const rec = await SA.API.getRecord(this.recordId);
           this.record = rec;
           this.dirty = false;
+          this.editSeq = 0;
           this.lastSavedAt = '';
           this.showMeta = true;
           this.showExportMenu = false;
@@ -190,7 +198,7 @@
           this.loading = false;
         }
       },
-      markDirty() { this.dirty = true; },
+      markDirty() { this.editSeq += 1; this.dirty = true; },
       regenerateRecordTitle() {
         if (!this.record || !this.record.meta) return;
         this.record.meta.document_title = SA.composeTitle(this.record.meta.title_prefix || '', this.record.meta.template_name || '', this.record.meta.title_template || '');
@@ -200,16 +208,31 @@
       async save(silent) {
         if (this.saving || !this.record) return false;
         this.saving = true;
+        const seqAtStart = this.editSeq;
         try {
           const payload = SA.deepClone(this.record);
           const res = await SA.API.updateRecord(this.recordId, payload);
-          this.record = res;
-          this.dirty = false;
+          if (this.editSeq === seqAtStart) {
+            this.record = res;
+            this.dirty = false;
+          } else {
+            // 保存往返期间用户又有新输入：保留内存中的新内容，仅同步版本号供下次保存使用
+            if (res && res.meta && this.record.meta) this.record.meta.revision = res.meta.revision;
+            this.dirty = true;
+          }
           this.lastSavedAt = new Date().toISOString();
-          if (!silent) this.$root.toast('已保存到本机。', 'success', 2200);
+          if (!silent) this.$root.toast(this.dirty ? '已保存此前更改，当前还有新输入待保存。' : '已保存到本机。', 'success', 2600);
           return true;
         } catch (e) {
-          this.$root.toast('保存失败：' + (e.message || '未知错误'), 'error', 6000);
+          if (e && e.status === 409) {
+            const reloadNow = window.confirm(
+              (e.message || '记录已被其它端更新，保存冲突。') +
+              '\n\n点击“确定”放弃本页未保存修改并重新加载服务器最新记录；点击“取消”保留本页内容以便先备份。'
+            );
+            if (reloadNow) await this.load();
+          } else {
+            this.$root.toast('保存失败：' + (e.message || '未知错误'), 'error', 6000);
+          }
           return false;
         } finally {
           this.saving = false;
@@ -553,12 +576,9 @@
       },
       applyAiResponse(res) {
         if (!res || !res.record) return;
-        if (!this.dirty) {
-          this.record = res.record;
-          this.lastSavedAt = new Date().toISOString();
-          return;
-        }
-        // 识别期间审核员又改了其它内容：只合并 AI 结果，保留内存中未保存的人工编辑
+        // 无论当前是否有未保存标记，都只把 AI 结果合并进当前内存记录，绝不整体替换，
+        // 避免覆盖识别期间人工编辑或其它端写入的内容。
+        if (!this.dirty) this.lastSavedAt = new Date().toISOString();
         const server = res.record;
         const target = res.target || {};
         if (target.type === 'nc') {
@@ -802,10 +822,15 @@
           if (!ok) return;
         }
         this.importingReceipts = true;
+        const seqBeforeReceipts = this.editSeq;
         try {
           const res = await SA.API.uploadRectifyReceipts(this.recordId, valid);
-          this.record = res.record;
-          this.dirty = false;
+          if (this.editSeq === seqBeforeReceipts) {
+            this.record = res.record;
+            this.dirty = false;
+          } else if (res.record && res.record.meta && this.record.meta) {
+            this.record.meta.revision = res.record.meta.revision;
+          }
           this.lastSavedAt = new Date().toISOString();
           const filesReport = res.files || [];
           this.receiptReport = { applied_count: res.applied_count || 0, applied_nc_ids: res.applied_nc_ids || [], files: filesReport };
@@ -864,7 +889,7 @@
           const res = await SA.API.downloadExport(this.recordId, fmt);
           SA.triggerDownload(res.blob, res.filename);
           let msg = '导出完成。';
-          if (fmt === 'pdf') msg = res.engine === 'docx2pdf' ? 'PDF 已导出（本机 Word 引擎）。' : 'PDF 已导出（内置排版引擎，未调用 Word）。';
+          if (fmt === 'pdf') msg = res.engine === 'word-com' ? 'PDF 已导出（本机 Word 引擎）。' : 'PDF 已导出（内置排版引擎，未调用 Word）。';
           else if (fmt === 'docx') msg = 'Word 检查记录已导出（含整改闭环追踪表与前后对比图）。';
           else if (fmt === 'xml') msg = 'XML 归档包已导出（含照片数据）。';
           else if (fmt === 'json') msg = 'JSON 归档包已导出（含照片数据）。';

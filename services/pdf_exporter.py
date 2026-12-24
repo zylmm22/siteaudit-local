@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""PDF 导出：优先 docx2pdf（Word 套打结果原样转 PDF），无 Word 时自动回退内置排版引擎。
+"""PDF 导出：优先本机 Microsoft Word（独立实例 COM 转换），无 Word 时自动回退内置排版引擎。
 
-- Windows + Microsoft Word：docx2pdf 调用 COM 将套打 DOCX 转 PDF，版式与 Word 一致；
+- Windows + Microsoft Word：用 DispatchEx 启动独立 Word 实例将套打 DOCX 转 PDF，
+  结束后只退出该独立实例（不影响用户正在编辑的其它 Word 文档），版式与 Word 一致；
 - 未安装 Word / 非 Windows：ReportLab 按同一套原表列宽、文案和附件结构直接生成 PDF，
   保证“一键导出 PDF”在任何环境都可用，并在响应头 X-PDF-Engine 标明实际引擎。
 
@@ -13,13 +14,14 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import uuid
 from io import BytesIO
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
 
 from PIL import Image as PILImage
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+from reportlab.lib.enums import TA_CENTER, TA_RIGHT
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import cm
@@ -184,6 +186,19 @@ def _photo_images(photos: list, storage: Storage, max_w_cm: float = 4.1, max_h_c
     return images
 
 
+def _grid_rl_image(photos: list, storage: Storage, max_w_cm: float, max_h_cm: float, keepalive: list) -> RLImage | None:
+    if not photos:
+        return None
+    grid = storage.render_photo_grid_jpeg(photos)
+    if not grid:
+        return None
+    data, _, _ = grid
+    img = _img_from_bytes(data, max_w_cm, max_h_cm)
+    if img is not None:
+        keepalive.append(BytesIO(data))
+    return img
+
+
 def _signature_inline(label: str, text: str, data_url: str, styles: dict, keepalive: list, label_size: float = 12, label_style=None):
     """签名：有手写图则生成 [标签 | 图片] 内嵌小表，否则返回普通段落。"""
     style = label_style or styles["meta"]
@@ -277,12 +292,19 @@ def render_pdf_fallback(record: dict, storage: Storage, output_path: str | Path)
         ]
     ]
     for it in ctx["items"]:
+        rec_flow: list = []
+        if it["record_text"]:
+            rec_flow.append(_para(it["record_text"], styles["td"]))
+        item_img = _grid_rl_image(it.get("item_photos"), storage, max_w_cm=8.4, max_h_cm=4.5, keepalive=keepalive)
+        if item_img is not None:
+            rec_flow.append(Spacer(1, 3))
+            rec_flow.append(item_img)
         main_data.append(
             [
                 _para(it["item_no"], styles["td_c"]),
                 _para(it["score"], styles["td_c"]),
                 _para(it["item_text"], styles["td"]),
-                _para(it["record_text"], styles["td"]) if it["record_text"] else "",
+                rec_flow if rec_flow else "",
                 _para(it["resp_dept"], styles["td_small_c"]) if it["resp_dept"] else "",
                 _para(it["resp_person"], styles["td_small_c"]) if it["resp_person"] else "",
             ]
@@ -484,6 +506,10 @@ def render_pdf_fallback(record: dict, storage: Storage, output_path: str | Path)
     ]
     if ctx["prev_ncs"]:
         for p in ctx["prev_ncs"]:
+            onsite_flow: list = [_para(p["onsite_text"], styles["prev_td_c"])]
+            onsite_img = _grid_rl_image(p.get("onsite_photos"), storage, max_w_cm=3.6, max_h_cm=4.0, keepalive=keepalive)
+            if onsite_img is not None:
+                onsite_flow.extend([Spacer(1, 3), onsite_img])
             prev_data.append(
                 [
                     _para(p["nc_id"], styles["prev_td_c"]),
@@ -491,7 +517,7 @@ def render_pdf_fallback(record: dict, storage: Storage, output_path: str | Path)
                     _para(p["description_text"], styles["prev_td"]),
                     _para(p["measures_text"], styles["prev_td"]),
                     _para(p["orig_review_text"], styles["prev_td_c"]),
-                    _para(p["onsite_text"], styles["prev_td_c"]),
+                    onsite_flow,
                 ]
             )
     else:
@@ -510,34 +536,76 @@ def render_pdf_fallback(record: dict, storage: Storage, output_path: str | Path)
     return output_path
 
 
+def _convert_docx_to_pdf_word(docx_path: Path, pdf_path: Path) -> None:
+    """用独立 Word COM 实例把 DOCX 转 PDF（不调用 docx2pdf，不关闭用户正在使用的 Word）。"""
+    import pythoncom  # 延迟导入：非 Windows 环境不加载 COM 依赖
+    import win32com.client
+
+    pythoncom.CoInitialize()
+    word = None
+    doc = None
+    try:
+        word = win32com.client.DispatchEx("Word.Application")  # 独立进程，不复用用户已打开的交互实例
+        try:
+            word.Visible = False
+        except Exception:
+            pass
+        try:
+            word.DisplayAlerts = 0
+        except Exception:
+            pass
+        doc = word.Documents.Open(str(docx_path.resolve()), ReadOnly=True)
+        doc.SaveAs(str(pdf_path.resolve()), FileFormat=17)  # wdFormatPDF = 17
+    finally:
+        try:
+            if doc is not None:
+                doc.Close(0)
+        except Exception:
+            pass
+        try:
+            if word is not None:
+                word.Quit()
+        except Exception:
+            pass
+        pythoncom.CoUninitialize()
+
+
 def export_pdf(
     record: dict,
     storage: Storage,
     output_dir: str | Path,
     engine: str = "auto",
 ) -> tuple[Path, str]:
-    """导出 PDF，返回 (pdf 路径, 实际使用的引擎标识)。"""
+    """导出 PDF，返回 (本次导出独立的 pdf 路径, 实际使用的引擎标识)。
+
+    每次导出使用带随机后缀的文件名，避免并发导出互相覆盖或删除对方正在读取的文件。
+    """
     engine = (engine or "auto").lower()
     if engine not in ("auto", "word", "fallback"):
         raise ExportError("PDF 导出引擎参数只能是 auto、word 或 fallback。", 422, "invalid_engine")
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     record_id = record["meta"]["record_id"]
-    pdf_path = output_dir / f"{record_id}.pdf"
+    token = uuid.uuid4().hex[:10]
+    pdf_path = output_dir / f"{record_id}_{token}.pdf"
     word_error = ""
 
     if engine in ("auto", "word") and sys.platform == "win32":
-        docx_path = output_dir / f"{record_id}_pdf_source.docx"
+        docx_path = output_dir / f"{record_id}_pdf_source_{token}.docx"
         try:
             render_docx(record, storage, docx_path)
-            from docx2pdf import convert  # 延迟导入：非 Windows 不加载 COM 依赖
-
-            convert(str(docx_path), str(pdf_path))
+            _convert_docx_to_pdf_word(docx_path, pdf_path)
             if pdf_path.exists() and pdf_path.stat().st_size > 0:
-                return pdf_path, "docx2pdf"
+                return pdf_path, "word-com"
             word_error = "Word 未生成 PDF 文件"
         except Exception as exc:
             word_error = str(exc)
+        finally:
+            try:
+                if docx_path.exists():
+                    docx_path.unlink()
+            except OSError:
+                pass
         if engine == "word":
             raise ExportError(
                 f"调用本机 Microsoft Word 转换 PDF 失败：{word_error}。请确认已安装并激活 Word，或改用自动/内置排版引擎。",
@@ -545,12 +613,7 @@ def export_pdf(
                 "word_pdf_failed",
             )
     elif engine == "word":
-        raise ExportError("docx2pdf 仅支持安装了 Microsoft Word 的 Windows 系统；当前环境请使用自动或内置排版引擎。", 503, "word_unavailable")
+        raise ExportError("Word COM 转换仅支持安装了 Microsoft Word 的 Windows 系统；当前环境请使用自动或内置排版引擎。", 503, "word_unavailable")
 
-    try:
-        if pdf_path.exists():
-            pdf_path.unlink()
-    except OSError:
-        pass
     render_pdf_fallback(record, storage, pdf_path)
     return pdf_path, "reportlab-fallback"

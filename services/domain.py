@@ -55,13 +55,6 @@ def _to_int(value: Any, default: int = 0) -> int:
         return default
 
 
-def _to_float(value: Any, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
-
-
 def _text(value: Any) -> str:
     if value is None:
         return ""
@@ -344,7 +337,10 @@ def _normalize_current_nc(raw: dict, record_id: str, used_ids: set[str], today: 
     nc_id = _text(raw.get("nc_id"))
     if not nc_id:
         nc_id = _next_nc_id(nc_prefix(record_id), used_ids)
-    elif nc_id not in used_ids:
+    elif nc_id in used_ids:
+        # 同一记录内 nc_id 必须唯一（回执合并/AI 定位均按 nc_id 匹配），重复时自动分配新编号
+        nc_id = _next_nc_id(nc_prefix(record_id), used_ids)
+    else:
         used_ids.add(nc_id)
     linked_item_raw = raw.get("linked_item_no")
     linked_item_no: int | None = None
@@ -383,7 +379,13 @@ def normalize_prev_ncs(raw_list: Any, today: str | None = None, default_source: 
             continue
         nc = _normalize_current_nc(copy.deepcopy(raw), _text(raw.get("source_record_id")) or default_source or "PREV", used, today)
         if not _text(raw.get("nc_id")):
-            nc["nc_id"] = f"PREV-{idx:02d}"
+            cand = f"PREV-{idx:02d}"
+            suffix = 2
+            while cand in used:
+                cand = f"PREV-{idx:02d}-{suffix}"
+                suffix += 1
+            nc["nc_id"] = cand
+            used.add(cand)
         source = _text(raw.get("source_record_id")) or default_source
         nc["source_record_id"] = source
         onsite_raw = raw.get("onsite_review") if isinstance(raw.get("onsite_review"), dict) else {}
@@ -579,6 +581,9 @@ def normalize_record(record: dict, today: str | None = None) -> dict:
         "created_at": _text(raw_meta.get("created_at")) or now_iso(),
         "updated_at": now_iso(),
     }
+    rev = _to_int(raw_meta.get("revision"), 0)
+    if rev > 0:
+        meta["revision"] = rev
     if signature_images:
         meta["signature_images"] = signature_images
 

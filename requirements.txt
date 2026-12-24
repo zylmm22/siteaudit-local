@@ -13,9 +13,9 @@ python-docx>=1.1.0,<2.0.0
 openpyxl>=3.1.2,<4.0.0
 pdfplumber>=0.11.0,<1.0.0
 
-# Word mail-merge export / PDF export
+# Word mail-merge export / PDF export (Word COM via pywin32 DispatchEx on Windows)
 docxtpl>=0.18.0,<1.0.0
-docx2pdf>=0.1.8,<1.0.0
+pywin32>=306; sys_platform == "win32"
 Pillow>=10.3.0,<14.0.0
 reportlab>=4.2.0,<6.0.0
 

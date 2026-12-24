@@ -214,7 +214,7 @@
         fd.append('file', blob, filename);
         let resp;
         try {
-          resp = await fetch(origin + '/api/mobile/sync_upload', { method: 'POST', body: fd });
+          resp = await fetch(origin + '/api/mobile/sync_upload', { method: 'POST', body: fd, headers: M.authHeaders() });
         } catch (e) {
           throw new Error('无法连接 PC，请确认手机与 PC 在同一网络且 PC 服务正在运行');
         }

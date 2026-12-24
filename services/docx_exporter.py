@@ -90,6 +90,30 @@ def _photos_to_inline(
     return images
 
 
+def _photo_grid_inline(
+    tpl: DocxTemplate,
+    photos: list,
+    storage: Storage,
+    max_w_cm: float,
+    max_h_cm: float,
+    keepalive: list,
+) -> InlineImage | None:
+    """把一组照片拼图嵌入为一个单元格图片，避免 docxtpl 多图段落循环兼容问题。"""
+    if not photos:
+        return None
+    try:
+        grid = storage.render_photo_grid_jpeg(photos)
+        if not grid:
+            return None
+        data, w_px, h_px = grid
+        width_cm, height_cm = _fit_image_cm(w_px, h_px, max_w_cm, max_h_cm)
+        bio = BytesIO(data)
+        keepalive.append(bio)
+        return InlineImage(tpl, bio, width=Cm(width_cm), height=Cm(height_cm))
+    except Exception:
+        return None
+
+
 def _normalize_row_heights(doc) -> None:
     """将套打结果中所有表格行高规则统一为 atLeast（或移除 exact），允许照片/长文本自动撑开。"""
     try:
@@ -137,6 +161,12 @@ def render_docx(
             sign_img = _signature_value(tpl, resp_sign, 2.8, keepalive) if resp_sign.startswith("data:" + "image/") else None
             if sign_img is not None:
                 nc["resp_sign"] = sign_img
+
+        # ---- 检查项现场照片（检查记录栏内拼图）与上期复查现场照片
+        for item in ctx["items"]:
+            item["item_photo"] = _photo_grid_inline(tpl, item.get("item_photos") or [], storage, max_w_cm=8.4, max_h_cm=4.5, keepalive=keepalive) or ""
+        for p in ctx["prev_ncs"]:
+            p["onsite_photo_img"] = _photo_grid_inline(tpl, p.get("onsite_photos") or [], storage, max_w_cm=3.6, max_h_cm=4.0, keepalive=keepalive) or ""
 
         tpl.render(ctx)
         _normalize_row_heights(tpl.docx)

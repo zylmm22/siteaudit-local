@@ -233,8 +233,8 @@ def rows_to_items(
         if FIELD_ITEM_TEXT in repeated and is_header_mapping(repeated):
             continue
 
-        # 跨页续行：原表同一检查项被分页拆成两行，续行序号为空
-        if merge_continuations and not item_no_raw.strip() and items:
+        # 跨页续行/纵向合并续行：仅当映射了“序号”列时，序号为空且检查项目有内容的行才合并回上一项
+        if merge_continuations and FIELD_ITEM_NO in mapping and not item_no_raw.strip() and items:
             cont_lines = unwrap_pdf_lines(item_text_raw) if unwrap_pdf else clean_multiline(item_text_raw)
             cont_texts = split_questions(cont_lines)
             if cont_texts:

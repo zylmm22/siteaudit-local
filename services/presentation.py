@@ -35,10 +35,6 @@ def nc_status_label(nc: dict) -> str:
     return "待整改 / 待评审"
 
 
-def _is_data_image(value: object) -> bool:
-    return isinstance(value, str) and value.startswith("data:" + "image/")
-
-
 def build_document_context(record: dict) -> dict:
     meta = record.get("meta", {})
     items = record.get("checklist_items", [])
@@ -127,6 +123,7 @@ def build_document_context(record: dict) -> dict:
                 "score": item.get("score", 0),
                 "item_text": item_text,
                 "record_text": record_text,
+                "item_photos": item.get("photos") or [],
                 "resp_dept": resp_dept,
                 "resp_person": resp_person,
             }
@@ -161,6 +158,7 @@ def build_document_context(record: dict) -> dict:
                 "measures_text": measures_text,
                 "orig_review_text": orig_review,
                 "onsite_text": onsite_text,
+                "onsite_photos": onsite.get("photos") or [],
             }
         )
 

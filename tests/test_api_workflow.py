@@ -124,7 +124,7 @@ def test_full_record_workflow_via_api(client, sample_pdf_bytes, sample_photo_byt
     assert "attachment" in rdoc.headers["content-disposition"]
     rpdf = client.get(f"/api/records/{rid}/export/pdf")
     assert rpdf.status_code == 200 and rpdf.content[:5] == b"%PDF-"
-    assert rpdf.headers.get("x-pdf-engine") in ("docx2pdf", "reportlab-fallback")
+    assert rpdf.headers.get("x-pdf-engine") in ("word-com", "reportlab-fallback")
 
     # 上期归档解析：第二张 NC 仍待评审 -> 提取 1 项
     prev = client.post("/api/records/parse-archive", files={"file": ("prev.json", rj.content, "application/json")})

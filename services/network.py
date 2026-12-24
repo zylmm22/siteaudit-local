@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import ipaddress
 import socket
-from typing import Any
 
 try:  # 可选依赖：缺失时自动退回 UDP 路由 + 主机名解析
     import psutil  # type: ignore

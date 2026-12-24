@@ -48,12 +48,58 @@ def _decode_inline_photo(photo: dict) -> bytes | None:
         raise ValidationError(f"照片 {photo.get('filename') or photo.get('path') or ''} 的内嵌 Base64 数据损坏。") from exc
 
 
-def _materialize_photo_list(photos, storage: Storage, record_id: str, lookup: Callable[[str], bytes | None]) -> None:
+def _local_existing_photo(photo: dict, storage: Storage, record_id: str, existing_by_id: dict[str, dict]) -> dict | None:
+    """照片已在本机当前记录目录落盘时直接复用引用，避免每次回传重复写新文件留下孤儿图片。"""
+    pid = str(photo.get("id") or "")
+    ex = existing_by_id.get(pid) if pid else None
+    if ex:
+        try:
+            ex_path = storage.resolve_photo_path(ex)
+            if ex_path.is_file():
+                reused = dict(ex)
+                reused["id"] = pid
+                reused["caption"] = str(photo.get("caption") or ex.get("caption") or "")
+                return copy_photo_ai_meta(ex, reused)
+        except (ValidationError, OSError):
+            pass
+    # 手机从 PC 拉取的原照片：filename 或 path basename 即磁盘存储文件名
+    folder = (storage.images_dir / record_id).resolve()
+    names = [PurePosixPath(_norm_zip_name(str(photo.get("path") or ""))).name, str(photo.get("filename") or "")]
+    for name in names:
+        if not name or PurePosixPath(name).name != name:
+            continue
+        candidate = (folder / name).resolve()
+        if candidate.parent == folder and candidate.is_file():
+            reused = {
+                "id": pid or f"ph_local_{name}",
+                "filename": str(photo.get("filename") or name),
+                "mime": str(photo.get("mime") or "image/jpeg"),
+                "path": f"images/{record_id}/{name}",
+                "caption": str(photo.get("caption") or ""),
+            }
+            return copy_photo_ai_meta(photo, reused)
+    return None
+
+
+def _materialize_photo_list(
+    photos,
+    storage: Storage,
+    record_id: str,
+    lookup: Callable[[str], bytes | None],
+    existing_photos: list[dict] | None = None,
+) -> None:
     if not isinstance(photos, list):
         return
+    existing_by_id = {
+        str(p.get("id")): p for p in (existing_photos or []) if isinstance(p, dict) and p.get("id")
+    }
     saved_list = []
     for photo in photos:
         if not isinstance(photo, dict):
+            continue
+        reused = _local_existing_photo(photo, storage, record_id, existing_by_id)
+        if reused is not None:
+            saved_list.append(reused)
             continue
         raw = _decode_inline_photo(photo)
         source_name = str(photo.get("path") or photo.get("filename") or "photo.jpg")
@@ -124,38 +170,195 @@ def _sync_item_photos_soft(item: dict, storage: Storage, record_id: str, lookup:
     item["photos"] = kept
 
 
+_ROLES = ("leader", "deputy", "members", "auditee")
+
+
+def _collect_existing_photos(record: dict) -> list[dict]:
+    result: list[dict] = []
+    for item in record.get("checklist_items") or []:
+        if isinstance(item, dict):
+            result.extend(p for p in (item.get("photos") or []) if isinstance(p, dict))
+    for nc in (record.get("nc_records") or []) + (record.get("prev_unclosed_ncs") or []):
+        if not isinstance(nc, dict):
+            continue
+        result.extend(p for p in (nc.get("photos_before") or []) if isinstance(p, dict))
+        rect = nc.get("rectification") or {}
+        result.extend(p for p in (rect.get("photos_after") or []) if isinstance(p, dict))
+        onsite = nc.get("onsite_review") or {}
+        result.extend(p for p in (onsite.get("photos") or []) if isinstance(p, dict))
+    return result
+
+
+def _merge_into_existing(existing: dict, work: dict, storage: Storage, record_id: str, lookup: Callable[[str], bytes | None]) -> dict:
+    """以 PC 当前记录为基底，只合并手机端拥有且可编辑的字段。
+
+    保护范围：PC/回执写入的当前 NC `rectification` 与 `review`、检查项照片与 AI 参考备注、
+    PC 端新建或后补的 NC 与上期复查条目，均不被手机旧快照整记录覆盖。
+    """
+    ex_photos_all = _collect_existing_photos(existing)
+
+    # 1) 规范化手机 NC 的照片（手机端每个不符合子项一张 NC）
+    for nc in work.get("nc_records") or []:
+        _materialize_photo_list(nc.get("photos_before"), storage, record_id, lookup, ex_photos_all)
+
+    # 2) 合并检查项：状态/得分/摘要取手机，检查项照片与 AI 备注保留 PC
+    mob_item_by_no = {it.get("item_no"): it for it in (work.get("checklist_items") or []) if isinstance(it, dict)}
+    merged_items: list[dict] = []
+    for ex_item in existing.get("checklist_items") or []:
+        item = copy.deepcopy(ex_item)
+        m_item = mob_item_by_no.get(ex_item.get("item_no"))
+        if m_item:
+            m_status = {s.get("sub_id"): s.get("status") for s in (m_item.get("sub_items") or [])}
+            for sub in item.get("sub_items") or []:
+                if sub.get("sub_id") in m_status:
+                    sub["status"] = m_status[sub.get("sub_id")]
+            item["score"] = m_item.get("score", item.get("score", 0))
+            item["record_summary"] = m_item.get("record_summary", item.get("record_summary", ""))
+        merged_items.append(item)
+
+    # 3) 合并当前 NC：手机负责的描述/责任/期限/整改前照片合并进 PC 卡片，保留 PC 整改与评审四字段/review
+    ex_ncs = [nc for nc in (existing.get("nc_records") or []) if isinstance(nc, dict)]
+    ex_by_nc_id = {str(nc.get("nc_id")): nc for nc in ex_ncs}
+    used_ex_ids: set[str] = set()
+    merged_ncs: list[dict] = []
+
+    for m_nc in work.get("nc_records") or []:
+        m_id = str(m_nc.get("nc_id") or "")
+        ex = ex_by_nc_id.get(m_id) if m_id not in used_ex_ids else None
+        if ex is None:
+            key = (m_nc.get("linked_item_no"), m_nc.get("linked_sub_id") or "")
+            ex = next(
+                (
+                    c for c in ex_ncs
+                    if str(c.get("nc_id")) not in used_ex_ids
+                    and (c.get("linked_item_no"), c.get("linked_sub_id") or "") == key
+                    and key != (None, "")
+                ),
+                None,
+            )
+        if ex is not None:
+            used_ex_ids.add(str(ex.get("nc_id")))
+            base = copy.deepcopy(ex)
+            for field_name in ("linked_item_no", "linked_sub_id", "severity", "description", "resp_dept", "resp_person", "due_date", "photos_before"):
+                base[field_name] = copy.deepcopy(m_nc.get(field_name))
+            base["ai_ocr_note"] = m_nc.get("ai_ocr_note") or ex.get("ai_ocr_note", "")
+            base["ai_vision_note"] = m_nc.get("ai_vision_note") or ex.get("ai_vision_note", "")
+            merged_ncs.append(base)
+        else:
+            # 手机上新建、PC 上尚不存在的 NC 卡片：保留手机提交的新卡片（含其整改后照片若已填写）
+            rect = m_nc.get("rectification")
+            if isinstance(rect, dict):
+                _materialize_photo_list(rect.get("photos_after"), storage, record_id, lookup, ex_photos_all)
+            merged_ncs.append(copy.deepcopy(m_nc))
+
+    # PC 端后补/后建且不在手机回传里的 NC：保留，交给 normalize_record 处理已非不符合子项的空白卡片
+    for ex in ex_ncs:
+        if str(ex.get("nc_id")) not in used_ex_ids:
+            merged_ncs.append(copy.deepcopy(ex))
+
+    # 4) 上期复查：只合并 onsite_review（手机可编辑），保留原整改/历史评审与 PC 后补条目
+    ex_prev_list = [p for p in (existing.get("prev_unclosed_ncs") or []) if isinstance(p, dict)]
+    used_prev_idx: set[int] = set()
+    merged_prev: list[dict] = []
+    for m_prev in work.get("prev_unclosed_ncs") or []:
+        onsite = m_prev.get("onsite_review")
+        if isinstance(onsite, dict):
+            _materialize_photo_list(onsite.get("photos"), storage, record_id, lookup, ex_photos_all)
+        match_idx = None
+        for idx, ex_p in enumerate(ex_prev_list):
+            if idx in used_prev_idx:
+                continue
+            if m_prev.get("nc_id") and ex_p.get("nc_id") == m_prev.get("nc_id") and (
+                not m_prev.get("source_record_id") or not ex_p.get("source_record_id")
+                or ex_p.get("source_record_id") == m_prev.get("source_record_id")
+            ):
+                match_idx = idx
+                break
+        if match_idx is not None:
+            used_prev_idx.add(match_idx)
+            base_p = copy.deepcopy(ex_prev_list[match_idx])
+            base_p["onsite_review"] = copy.deepcopy(m_prev.get("onsite_review"))
+            merged_prev.append(base_p)
+        else:
+            merged_prev.append(copy.deepcopy(m_prev))
+    for idx, ex_p in enumerate(ex_prev_list):
+        if idx not in used_prev_idx:
+            merged_prev.append(copy.deepcopy(ex_p))
+
+    merged = copy.deepcopy(existing)
+    merged["checklist_items"] = merged_items
+    merged["nc_records"] = merged_ncs
+    merged["prev_unclosed_ncs"] = merged_prev
+
+    # 签名：手机新写的图片签名或 PC 尚为空的角色采用手机值，避免抹掉手机拉取后 PC 新加的签名
+    meta = merged.setdefault("meta", {})
+    m_sigs = (work.get("meta") or {}).get("signatures") or {}
+    cur_sigs = meta.setdefault("signatures", {})
+    for role in _ROLES:
+        val = m_sigs.get(role)
+        if isinstance(val, str) and val:
+            if val.startswith("data:image/") or not cur_sigs.get(role):
+                cur_sigs[role] = val
+    return merged
+
+
+def _carry_inline_data(src_list, dst_list) -> None:
+    """normalize_record 会去掉照片内嵌 data 字段；落盘前把原始 data 映射回待写副本。"""
+    if not isinstance(src_list, list) or not isinstance(dst_list, list):
+        return
+    for i, src in enumerate(src_list):
+        if i < len(dst_list) and isinstance(src, dict) and src.get("data"):
+            dst_list[i]["data"] = src["data"]
+
+
 def _save_record_with_photos(raw: dict, storage: Storage, lookup: Callable[[str], bytes | None]) -> tuple[dict, str]:
     if not isinstance(raw, dict) or not isinstance(raw.get("meta"), dict):
         raise ValidationError("手机回传数据缺少 meta 基本信息，无法导入。")
     record_id = validate_id(str(raw.get("meta", {}).get("record_id") or "").strip(), "记录编号")
-    work = copy.deepcopy(raw)
 
-    # 先做结构校验，避免无效记录写入图片后留下垃圾文件
-    normalize_record(copy.deepcopy(work))
-
-    for item in work.get("checklist_items") or []:
-        if isinstance(item, dict):
-            _sync_item_photos_soft(item, storage, record_id, lookup)
-    for nc in work.get("nc_records") or []:
-        if not isinstance(nc, dict):
-            continue
-        _materialize_photo_list(nc.get("photos_before"), storage, record_id, lookup)
+    # 先做结构校验与规范化（不写图片），避免无效记录落垃圾文件
+    work_raw = copy.deepcopy(raw)
+    work = normalize_record(work_raw)
+    # 规范化丢弃了 photo.data（避免落盘 JSON 内嵌大字符串），为待落盘副本找回内嵌字节
+    src_items = {it.get("item_no"): it for it in (work_raw.get("checklist_items") or []) if isinstance(it, dict)}
+    for it in work.get("checklist_items") or []:
+        s_it = src_items.get(it.get("item_no")) or {}
+        _carry_inline_data(s_it.get("photos"), it.get("photos"))
+    src_ncs = list(work_raw.get("nc_records") or [])
+    for i, nc in enumerate(work.get("nc_records") or []):
+        s_nc = src_ncs[i] if i < len(src_ncs) and isinstance(src_ncs[i], dict) else {}
+        _carry_inline_data(s_nc.get("photos_before"), nc.get("photos_before"))
+        s_rect = s_nc.get("rectification") if isinstance(s_nc.get("rectification"), dict) else {}
         rect = nc.get("rectification")
         if isinstance(rect, dict):
-            _materialize_photo_list(rect.get("photos_after"), storage, record_id, lookup)
-    for prev in work.get("prev_unclosed_ncs") or []:
-        if not isinstance(prev, dict):
-            continue
-        onsite = prev.get("onsite_review")
-        if isinstance(onsite, dict):
-            _materialize_photo_list(onsite.get("photos"), storage, record_id, lookup)
+            _carry_inline_data(s_rect.get("photos_after"), rect.get("photos_after"))
 
-    existing = storage.get_record(record_id) if storage.record_exists(record_id) else None
-    if existing is not None:
-        work.setdefault("meta", {})["created_at"] = existing.get("meta", {}).get("created_at") or work["meta"].get("created_at")
-    record = normalize_record(work)
-    storage.save_record(record)
-    return record, ("updated" if existing is not None else "created")
+    with storage._write_lock:
+        existing = storage.get_record(record_id) if storage.record_exists(record_id) else None
+        if existing is None:
+            for item in work.get("checklist_items") or []:
+                if isinstance(item, dict):
+                    _sync_item_photos_soft(item, storage, record_id, lookup)
+            for nc in work.get("nc_records") or []:
+                if not isinstance(nc, dict):
+                    continue
+                _materialize_photo_list(nc.get("photos_before"), storage, record_id, lookup)
+                rect = nc.get("rectification")
+                if isinstance(rect, dict):
+                    _materialize_photo_list(rect.get("photos_after"), storage, record_id, lookup)
+            for prev in work.get("prev_unclosed_ncs") or []:
+                if not isinstance(prev, dict):
+                    continue
+                onsite = prev.get("onsite_review")
+                if isinstance(onsite, dict):
+                    _materialize_photo_list(onsite.get("photos"), storage, record_id, lookup)
+            merged = work
+        else:
+            merged = _merge_into_existing(existing, work, storage, record_id, lookup)
+
+        record = normalize_record(merged)
+        saved = storage.save_record(record)
+    return saved, ("updated" if existing is not None else "created")
 
 
 def sync_mobile_zip(data: bytes, storage: Storage) -> tuple[dict, str]:
@@ -207,8 +410,6 @@ def sync_mobile_zip(data: bytes, storage: Storage) -> tuple[dict, str]:
         def lookup(candidate: str) -> bytes | None:
             key = _norm_zip_name(candidate)
             info = image_map.get(key)
-            if info is None and "/" not in key:
-                info = image_map.get(key)
             if info is None:
                 base = PurePosixPath(key).name
                 info = image_map.get(f"images/{base}") or image_map.get(base)

@@ -3,7 +3,7 @@
  * 不缓存 /api/ 与 /media/：任务同步始终走网络，离线数据由 IndexedDB 负责。
  */
 // 资源内容有变更时递增版本号，旧缓存在 activate 阶段自动清理
-const CACHE_NAME = 'siteaudit-mobile-v0.4.2';
+const CACHE_NAME = 'siteaudit-mobile-v0.4.3';
 const APP_SHELL = '/mobile/';
 const PRECACHE = [
   '/mobile/',

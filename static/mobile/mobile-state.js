@@ -132,6 +132,15 @@
           await this.refreshTaskList();
           this.registerSW();
           const params = new URLSearchParams(window.location.search);
+          const tokenParam = (params.get('token') || '').trim();
+          if (tokenParam) {
+            M.setAuthToken(tokenParam);
+            try {
+              const cleanUrl = new URL(window.location.href);
+              cleanUrl.searchParams.delete('token');
+              window.history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+            } catch (e) { /* 忽略地址栏清理失败 */ }
+          }
           const taskId = (params.get('task') || '').trim();
           if (taskId) {
             await this.pullTask(taskId, window.location.origin, { auto: true });
@@ -164,6 +173,8 @@
           let u;
           try { u = new URL(text); } catch (e) { throw new Error('链接格式不正确'); }
           let task = u.searchParams.get('task') || '';
+          const linkToken = (u.searchParams.get('token') || '').trim();
+          if (linkToken) M.setAuthToken(linkToken);
           if (!task) {
             const m = /\/api\/mobile\/task\/([^/?#]+)/.exec(u.pathname);
             if (m) task = decodeURIComponent(m[1]);
@@ -222,12 +233,12 @@
           const base = String(origin || window.location.origin).replace(/\/$/, '');
           let resp;
           try {
-            resp = await fetch(base + '/api/mobile/task/' + encodeURIComponent(taskId), { cache: 'no-store' });
+            resp = await fetch(base + '/api/mobile/task/' + encodeURIComponent(taskId), { cache: 'no-store', headers: M.authHeaders() });
           } catch (e) {
             throw new Error('无法连接 PC');
           }
           if (!resp.ok) {
-            let msg = '获取任务失败（HTTP ' + resp.status + '）';
+            let msg = resp.status === 401 ? '缺少或失效的访问令牌：请扫描 PC 端最新的手机二维码进入。' : '获取任务失败（HTTP ' + resp.status + '）';
             try { const d = await resp.json(); if (d && d.detail) msg = d.detail; } catch (e) { /* ignore */ }
             throw new Error(msg);
           }
@@ -284,7 +295,7 @@
             if (rel.indexOf('images/') === 0) rel = rel.slice(7);
             const url = origin.replace(/\/$/, '') + '/media/' + rel.split('/').map(encodeURIComponent).join('/');
             try {
-              const resp = await fetch(url, { cache: 'no-store' });
+              const resp = await fetch(url, { cache: 'no-store', headers: M.authHeaders() });
               if (resp.ok) blob = await resp.blob();
             } catch (e) { blob = null; }
           }

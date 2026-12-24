@@ -18,6 +18,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -36,7 +39,6 @@ from config import (
     APP_NAME,
     APP_NAME_CN,
     APP_VERSION,
-    CERT_DIR,
     HTTP_PORT,
     HTTPS_PORT,
     MAX_ARCHIVE_UPLOAD,
@@ -50,6 +52,7 @@ from config import (
     WORD_TEMPLATE_PATH,
 )
 from services.ai_routes import build_ai_router
+from services.auth import build_auth_middleware, get_or_create_token
 from services.archive import (
     export_json_bytes,
     export_xml_bytes,
@@ -61,7 +64,6 @@ from services.domain import (
     create_record_from_template,
     normalize_record,
     normalize_template,
-    summarize_record,
 )
 from services.errors import NotFoundError, ServiceError, ValidationError
 from services.https_cert import ensure_cert
@@ -70,7 +72,7 @@ from services.network import get_lan_ips, get_network_interfaces
 from services.parsers import parse_template_file
 from services.pdf_exporter import export_pdf
 from services.rectify_routes import build_rectify_router
-from services.storage import Storage, safe_filename
+from services.storage import Storage, content_disposition
 from services.title_rules import default_title_template, is_process_template, normalize_template_name
 
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -134,16 +136,18 @@ class RecordCreateRequest(BaseModel):
     prev_unclosed_ncs: list[dict] = Field(default_factory=list)
 
 
-def _content_disposition(filename: str, ascii_fallback: str) -> str:
-    """同时兼容老浏览器的 ASCII 文件名与 UTF-8 中文文件名。"""
-    return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quote(filename)}"
-
-
 async def _read_upload(file: UploadFile, limit: int, label: str) -> bytes:
     data = await file.read()
     if len(data) > limit:
         raise ServiceError(f"{label}过大，上限为 {limit // 1024 // 1024}MB。", 413, "file_too_large")
     return data
+
+
+def _unlink_file_quietly(path: Path) -> None:
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _enrich_template(template: dict) -> dict:
@@ -179,10 +183,18 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     app.state.https_enabled = False
     app.state.cert_dir = Path(storage.root) / "certs"
     app.state.https_reload_event = None
-    # 手机 PWA 从局域网同源访问；允许跨源拉取任务与回传（无 Cookie 凭证，仅局域网工具）
+    # 局域网访问令牌与 Origin 防跨站保护（本机回环免令牌，非回环手机须带二维码携带的 token）
+    auth_token = get_or_create_token(storage.root)
+    app.state.auth_token = auth_token
+    build_auth_middleware(app, auth_token)
+
+    # 手机 PWA 默认同源；跨端口（HTTP 页面拉取 HTTPS 接口）仅允许本机回环与私有网段来源，禁止任意外网网站跨源读取
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origin_regex=(
+            r"^https?://(?:localhost|127(?:\.\d{1,3}){3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}"
+            r"|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|\[::1\])(?::\d+)?$"
+        ),
         allow_credentials=False,
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["*"],
@@ -281,10 +293,10 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             "schema_version": SCHEMA_VERSION,
             "data_dir": str(storage.root),
             "word_template_exists": WORD_TEMPLATE_PATH.is_file(),
-            "pdf_strategy": "Windows 下优先调用本机 Word（docx2pdf），未安装或失败时自动回退内置排版引擎",
+            "pdf_strategy": "Windows 下优先调用本机 Word（独立实例 COM 转换），未安装或失败时自动回退内置排版引擎",
             "counts": {
-                "templates": len(storage.list_templates()),
-                "records": len(storage.list_records()),
+                "templates": storage.count_templates(),
+                "records": storage.count_records(),
             },
             "http_port": getattr(app.state, "http_port", HTTP_PORT),
             "https_port": getattr(app.state, "https_port", HTTPS_PORT),
@@ -301,7 +313,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     @app.post("/api/templates/parse", tags=["检查表模板"])
     async def parse_template(file: UploadFile = File(...)):
         data = await _read_upload(file, MAX_TEMPLATE_UPLOAD, "检查表文件")
-        result = parse_template_file(file.filename or "checklist", data)
+        result = await run_in_threadpool(parse_template_file, file.filename or "checklist", data)
         result["default_max_score"] = result.get("default_max_score", 5)
         return result
 
@@ -340,7 +352,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     # ------------------------------------------------------------------ 检查记录
     @app.get("/api/records", tags=["检查记录"])
     async def list_records():
-        records = [summarize_record(r) for r in storage.list_records()]
+        records = storage.list_record_summaries()
         return {"records": records, "total": len(records)}
 
     @app.get("/api/records/next-id", tags=["检查记录"])
@@ -382,16 +394,24 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
 
     @app.put("/api/records/{record_id}", tags=["检查记录"])
     async def update_record(record_id: str, payload: dict[str, Any] = Body(...)):
-        existing = storage.get_record(record_id)
         if not isinstance(payload.get("meta"), dict):
             raise ValidationError("检查记录缺少 meta 基本信息。")
         incoming_id = str(payload["meta"].get("record_id") or "").strip()
         if incoming_id and incoming_id != record_id:
             raise ValidationError("不允许修改记录编号。")
+        raw_rev = payload["meta"].get("revision")
+        expected_rev = None
+        if raw_rev is not None and raw_rev != "":
+            try:
+                expected_rev = int(raw_rev)
+            except (TypeError, ValueError) as exc:
+                raise ValidationError("meta.revision 格式不正确。") from exc
         payload["meta"]["record_id"] = record_id
-        payload["meta"]["created_at"] = existing.get("meta", {}).get("created_at") or payload["meta"].get("created_at")
-        record = normalize_record(payload)
-        return storage.save_record(record)
+        with storage._write_lock:
+            existing = storage.get_record(record_id)
+            payload["meta"]["created_at"] = existing.get("meta", {}).get("created_at") or payload["meta"].get("created_at")
+            record = normalize_record(payload)
+            return storage.save_record(record, expected_revision=expected_rev)
 
     @app.delete("/api/records/{record_id}", tags=["检查记录"])
     async def delete_record(record_id: str):
@@ -407,48 +427,49 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         photo = storage.save_image(record_id, data, filename=file.filename or "photo.jpg")
         return {"photo": photo, "kind": kind}
 
-    # ------------------------------------------------------------------ 导出
+    # ------------------------------------------------------------------ 导出（同步 def 由 FastAPI 放入线程池，避免 Word COM / 排版阻塞事件循环）
     @app.get("/api/records/{record_id}/export/json", tags=["导出"])
-    async def export_record_json(record_id: str):
+    def export_record_json(record_id: str):
         record = storage.get_record(record_id)
         content = export_json_bytes(record, storage)
         return Response(
             content=content,
             media_type="application/json; charset=utf-8",
             headers={
-                "Content-Disposition": _content_disposition(f"{record_id}.json", f"{record_id}.json"),
+                "Content-Disposition": content_disposition(f"{record_id}.json", f"{record_id}.json"),
                 "X-SiteAudit-Format": "json",
             },
         )
 
     @app.get("/api/records/{record_id}/export/xml", tags=["导出"])
-    async def export_record_xml(record_id: str):
+    def export_record_xml(record_id: str):
         record = storage.get_record(record_id)
         content = export_xml_bytes(record, storage)
         return Response(
             content=content,
             media_type="application/xml; charset=utf-8",
             headers={
-                "Content-Disposition": _content_disposition(f"{record_id}.xml", f"{record_id}.xml"),
+                "Content-Disposition": content_disposition(f"{record_id}.xml", f"{record_id}.xml"),
                 "X-SiteAudit-Format": "xml",
             },
         )
 
     @app.get("/api/records/{record_id}/export/docx", tags=["导出"])
-    async def export_record_docx(record_id: str):
+    def export_record_docx(record_id: str):
         record = storage.get_record(record_id)
         outdir = storage.export_dir_for(record_id)
-        outpath = outdir / f"{record_id}_check_record.docx"
+        outpath = outdir / f"{record_id}_check_record_{uuid.uuid4().hex[:10]}.docx"
         render_docx(record, storage, outpath)
         filename = f"{record_id}_检查记录.docx"
         return FileResponse(
             str(outpath),
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            headers={"Content-Disposition": _content_disposition(filename, f"{record_id}.docx")},
+            headers={"Content-Disposition": content_disposition(filename, f"{record_id}.docx")},
+            background=BackgroundTask(_unlink_file_quietly, outpath),
         )
 
     @app.get("/api/records/{record_id}/export/pdf", tags=["导出"])
-    async def export_record_pdf(record_id: str, engine: str = Query("auto")):
+    def export_record_pdf(record_id: str, engine: str = Query("auto")):
         record = storage.get_record(record_id)
         outdir = storage.export_dir_for(record_id)
         pdf_path, used_engine = export_pdf(record, storage, outdir, engine=engine)
@@ -457,9 +478,10 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             str(pdf_path),
             media_type="application/pdf",
             headers={
-                "Content-Disposition": _content_disposition(filename, f"{record_id}.pdf"),
+                "Content-Disposition": content_disposition(filename, f"{record_id}.pdf"),
                 "X-PDF-Engine": used_engine,
             },
+            background=BackgroundTask(_unlink_file_quietly, pdf_path),
         )
 
     # ------------------------------------------------------------------ 手机端联动（第 2 阶段）
@@ -690,6 +712,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             "https_url": https_url,
             "http_url": http_url,
             "url": selected_choice["url"],
+            "token": auth_token,
             "mobile_path": mobile_path,
             "ca_url": f"https://{sel_ip}:{https_port}/api/mobile/ca.crt" if https_available else "",
             "ca_http_url": f"http://{sel_ip}:{http_port}/api/mobile/ca.crt",
@@ -711,7 +734,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         return FileResponse(
             str(ca_path),
             media_type="application/x-x509-ca-cert",
-            headers={"Content-Disposition": _content_disposition("siteaudit-local-ca.crt", "siteaudit-local-ca.crt")},
+            headers={"Content-Disposition": content_disposition("siteaudit-local-ca.crt", "siteaudit-local-ca.crt")},
         )
 
     @app.get("/api/mobile/task/{record_id}", tags=["手机端"])

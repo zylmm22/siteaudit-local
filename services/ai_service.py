@@ -315,15 +315,6 @@ def get_ocr_engine() -> tuple[Any, str]:
     return _OCR_ENGINE, _OCR_ERROR
 
 
-def reset_ocr_engine_cache() -> None:
-    """测试或排障使用：清空引擎缓存，下次调用重新初始化。"""
-    global _OCR_ENGINE, _OCR_ERROR, _OCR_VERSION
-    with _ENGINE_LOCK:
-        _OCR_ENGINE = None
-        _OCR_ERROR = ""
-        _OCR_VERSION = ""
-
-
 def run_ocr(image_bytes: bytes) -> dict:
     """用 RapidOCR 提取图片中的文字行与坐标；推理阶段全局串行。"""
     if not image_bytes:
@@ -1187,15 +1178,27 @@ def analyze_record_photo(storage: Storage, record_id: str, payload: dict) -> dic
 
     field = AI_FIELD_BY_MODE[mode]
     note = str(analysis.get("note") or "").strip()
-    target[field] = note
     modes = [m for m in (photo.get("ai_modes") or []) if isinstance(m, str) and m in AI_MODES]
     if mode not in modes:
         modes.append(mode)
-    photo["ai_modes"] = modes
-    photo["ai_updated_at"] = now_iso()
+    ai_updated_at = now_iso()
 
-    normalized = normalize_record(record)
-    saved = storage.save_record(normalized)
+    def _apply_ai_result(latest: dict) -> dict:
+        # 推理期间记录可能已被 PC 保存、手机回传或回执导入更新：基于最新磁盘记录只合并 AI 字段
+        t_obj, p_obj, _, _ = _resolve_target(
+            latest, target_type, photo_id,
+            nc_id=str(payload.get("nc_id") or ""), item_no=payload.get("item_no"),
+        )
+        t_obj[field] = note
+        p_modes = [m for m in (p_obj.get("ai_modes") or []) if isinstance(m, str) and m in AI_MODES]
+        for m in modes:
+            if m not in p_modes:
+                p_modes.append(m)
+        p_obj["ai_modes"] = p_modes
+        p_obj["ai_updated_at"] = ai_updated_at
+        return normalize_record(latest)
+
+    saved = storage.mutate_record(record_id, _apply_ai_result)
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     analysis["elapsed_ms"] = elapsed_ms
     saved_photo = _locate_saved_photo(saved, target_info, photo_id) or {}

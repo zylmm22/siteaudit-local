@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -20,7 +21,8 @@ import uuid
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+from urllib.parse import quote
 
 from PIL import Image, ImageOps
 
@@ -65,6 +67,11 @@ def safe_filename(filename: str, fallback: str = "file") -> str:
     return name[:160] or fallback
 
 
+def content_disposition(filename: str, ascii_fallback: str) -> str:
+    """同时兼容老浏览器的 ASCII 文件名与 UTF-8 中文文件名的 Content-Disposition。"""
+    return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quote(filename)}"
+
+
 class Storage:
     """数据目录访问对象。测试时传入临时目录即可完全隔离。"""
 
@@ -77,6 +84,9 @@ class Storage:
         for folder in (self.templates_dir, self.records_dir, self.images_dir, self.exports_dir):
             folder.mkdir(parents=True, exist_ok=True)
         self._id_lock = threading.Lock()
+        # 同一 Storage 实例的所有读-改-写串行（HTTP/HTTPS 两个事件循环及线程池共享同一 Storage）
+        self._write_lock = threading.RLock()
+        self._summary_cache: dict[str, tuple[int, int, dict]] = {}
 
     # ------------------------------------------------------------------ 模板
     def list_templates(self) -> list[dict]:
@@ -141,21 +151,87 @@ class Storage:
             return False
         return (self.records_dir / f"{record_id}.json").exists()
 
-    def save_record(self, record: dict) -> dict:
+    def list_record_summaries(self) -> list[dict]:
+        """返回记录摘要列表（按 mtime/size 缓存，避免每次列表都解析含签名 base64 的完整 JSON）。"""
+        from services.domain import summarize_record
+
+        result: list[dict] = []
+        seen: set[str] = set()
+        with self._write_lock:
+            cache = self._summary_cache
+            for path in self.records_dir.glob("*.json"):
+                key = str(path)
+                try:
+                    st = path.stat()
+                    seen.add(key)
+                    hit = cache.get(key)
+                    if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+                        result.append(dict(hit[2]))
+                        continue
+                    summary = summarize_record(_read_json(path))
+                    cache[key] = (st.st_mtime_ns, st.st_size, summary)
+                    result.append(dict(summary))
+                except (OSError, ValueError):
+                    continue
+            for stale_key in list(cache):
+                if stale_key not in seen:
+                    cache.pop(stale_key, None)
+        result.sort(key=lambda r: r.get("updated_at", ""), reverse=True)
+        return result
+
+    def count_records(self) -> int:
+        return sum(1 for _ in self.records_dir.glob("*.json"))
+
+    def count_templates(self) -> int:
+        return sum(1 for _ in self.templates_dir.glob("*.json"))
+
+    def save_record(self, record: dict, expected_revision: int | None = None) -> dict:
+        """原子写入记录并递增 ``meta.revision``。
+
+        ``expected_revision`` 不为 None 且与磁盘当前 revision 不一致时抛出
+        ``ConflictError(code='revision_conflict')``，防止陈旧页面整记录覆盖新数据。
+        """
         record_id = validate_id(record["meta"]["record_id"], "记录编号")
         path = self.records_dir / f"{record_id}.json"
-        _atomic_write_json(path, record)
-        return record
+        with self._write_lock:
+            cur_rev = 0
+            if path.exists():
+                try:
+                    cur = _read_json(path)
+                    cur_rev = int(cur.get("meta", {}).get("revision") or 0)
+                except (OSError, ValueError, TypeError):
+                    cur_rev = 0
+                if expected_revision is not None and cur_rev != int(expected_revision):
+                    raise ConflictError(
+                        f"记录 {record_id} 已被手机回传或其他操作更新，请重新加载最新内容后再保存（本地未保存修改可先导出备份）。",
+                        "revision_conflict",
+                    )
+            data = copy.deepcopy(record)
+            data.setdefault("meta", {})["revision"] = cur_rev + 1
+            _atomic_write_json(path, data)
+            return data
+
+    def mutate_record(self, record_id: str, mutator: Callable[[dict], Any]) -> dict:
+        """在写锁内重新读取最新记录并应用 ``mutator(record)`` 后保存（用于局部字段写回）。"""
+        validate_id(record_id, "记录编号")
+        with self._write_lock:
+            current = self.get_record(record_id)
+            result = mutator(current)
+            return self.save_record(result if isinstance(result, dict) else current)
 
     def delete_record(self, record_id: str) -> None:
         record_id = validate_id(record_id, "记录编号")
         path = self.records_dir / f"{record_id}.json"
-        if not path.exists():
-            raise NotFoundError(f"检查记录不存在：{record_id}")
-        path.unlink()
-        image_dir = self.images_dir / record_id
-        if image_dir.exists() and image_dir.is_dir():
-            shutil.rmtree(image_dir, ignore_errors=True)
+        with self._write_lock:
+            if not path.exists():
+                raise NotFoundError(f"检查记录不存在：{record_id}")
+            path.unlink()
+            image_dir = self.images_dir / record_id
+            if image_dir.exists() and image_dir.is_dir():
+                shutil.rmtree(image_dir, ignore_errors=True)
+            export_dir = self.exports_dir / record_id
+            if export_dir.exists() and export_dir.is_dir():
+                shutil.rmtree(export_dir, ignore_errors=True)
 
     def next_record_id(self, year: int | None = None) -> str:
         """按 GCJL-{年份}-{三位流水号} 生成下一个编号。"""
@@ -247,6 +323,56 @@ class Storage:
                 return out.getvalue()
         except Exception:
             return None
+
+    def render_photo_grid_jpeg(
+        self,
+        photos: list,
+        max_items: int = 6,
+        cell_w_px: int = 600,
+        cell_h_px: int = 450,
+    ) -> tuple[bytes, int, int] | None:
+        """把多张照片拼成一张白底网格 JPEG（保持单张原比例），供 Word/PDF 单元格内一次性嵌入。
+
+        返回 ``(jpeg_bytes, 宽px, 高px)``；无可用照片时返回 None。
+        """
+        thumbs: list[Image.Image] = []
+        for photo in (photos or [])[:max_items]:
+            raw = self.read_photo_bytes(photo) if isinstance(photo, dict) else None
+            if not raw:
+                continue
+            try:
+                with Image.open(BytesIO(raw)) as im:
+                    im = ImageOps.exif_transpose(im)
+                    if im.mode != "RGB":
+                        bg = Image.new("RGB", im.size, (255, 255, 255))
+                        rgba = im.convert("RGBA")
+                        bg.paste(rgba, mask=rgba.split()[-1])
+                        im = bg
+                    else:
+                        im = im.copy()
+                    im.thumbnail((cell_w_px, cell_h_px), Image.LANCZOS)
+                    thumbs.append(im)
+            except Exception:
+                continue
+        if not thumbs:
+            return None
+        n = len(thumbs)
+        cols = 1 if n == 1 else (2 if n <= 4 else 3)
+        rows = (n + cols - 1) // cols
+        pad = 10
+        canvas_w = cols * cell_w_px + (cols + 1) * pad
+        canvas_h = rows * cell_h_px + (rows + 1) * pad
+        canvas = Image.new("RGB", (canvas_w, canvas_h), (255, 255, 255))
+        for idx, im in enumerate(thumbs):
+            r, c = divmod(idx, cols)
+            x0 = pad + c * (cell_w_px + pad)
+            y0 = pad + r * (cell_h_px + pad)
+            x = x0 + (cell_w_px - im.width) // 2
+            y = y0 + (cell_h_px - im.height) // 2
+            canvas.paste(im, (x, y))
+        out = BytesIO()
+        canvas.save(out, format="JPEG", quality=84, optimize=True)
+        return out.getvalue(), canvas_w, canvas_h
 
     def export_dir_for(self, record_id: str) -> Path:
         record_id = validate_id(record_id, "记录编号")
