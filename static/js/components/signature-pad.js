@@ -31,7 +31,7 @@
         ctx.lineWidth = 2.8;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        ctx.strokeStyle = '#142c46';
+        ctx.strokeStyle = '#1b1b1b';
         this.ctx = ctx;
         this.hasStroke = false;
         this.drawing = false;

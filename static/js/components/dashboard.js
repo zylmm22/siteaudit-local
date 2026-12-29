@@ -249,10 +249,10 @@
             <p class="page-desc">从检查表模板发起现场审核，逐项判定并实时生成 CARA 风格不符合项卡片，最后还原原表导出 Word / PDF。</p>
           </div>
           <div class="page-actions">
-            <button class="btn ghost mobile-import-btn" :disabled="importingMobile" title="导入手机端离线导出的 *_mobile.zip 数据包" @click="$refs.mobileInput.click()">
+            <button class="btn secondary" :disabled="importingMobile" title="导入手机端离线导出的 *_mobile.zip 数据包" @click="$refs.mobileInput.click()">
               <sa-icon :name="importingMobile ? 'refresh' : 'smartphone'" :class="{ spin: importingMobile }"/>{{ importingMobile ? '导入中…' : '导入手机数据包' }}
             </button>
-            <button class="btn ghost" :disabled="importing" @click="$refs.importInput.click()">
+            <button class="btn secondary" :disabled="importing" @click="$refs.importInput.click()">
               <sa-icon :name="importing ? 'refresh' : 'upload'" :class="{ spin: importing }"/>{{ importing ? '导入中…' : '导入归档' }}
             </button>
             <button class="btn primary" @click="openNew()"><sa-icon name="plus"/>新建检查任务</button>
@@ -345,7 +345,7 @@
 
           <aside class="dash-aside">
             <section class="panel flow-panel">
-              <div class="panel-head"><div><h2>闭环流程</h2><p>第 1 阶段已打通 PC 端主线</p></div></div>
+              <div class="panel-head"><div><h2>闭环流程</h2><p>从模板解析到评审归档的完整本地闭环</p></div></div>
               <ol class="flow-steps">
                 <li class="done">
                   <span class="flow-num">01</span>
@@ -357,15 +357,15 @@
                   <div><strong>现场检查与 NC 卡片</strong><p>逐项判定、打分、拍照，自动生成 NC 并还原原表导出。</p></div>
                   <span class="flow-tag">已上线</span>
                 </li>
-                <li>
+                <li class="done">
                   <span class="flow-num">03</span>
-                  <div><strong>离线整改与回执</strong><p>手机 PWA 现场采集 + 责任部门双击打开 rectify.html 填报。</p></div>
-                  <span class="flow-tag future">第 2 / 4 阶段</span>
+                  <div><strong>离线整改与回执</strong><p>手机 PWA 现场采集回传；或生成免安装整改分发包，交责任部门离线填报。</p></div>
+                  <span class="flow-tag">已上线</span>
                 </li>
-                <li>
+                <li class="done">
                   <span class="flow-num">04</span>
-                  <div><strong>AI 辅助与评审归档</strong><p>本地 OCR / 视觉模型辅助描述，评审关闭后进入下期复查。</p></div>
-                  <span class="flow-tag future">第 3 阶段</span>
+                  <div><strong>AI 辅助与评审归档</strong><p>本地 OCR / 视觉模型辅助描述，整改前后对比评审，闭环后归档并进入下期复查。</p></div>
+                  <span class="flow-tag">已上线</span>
                 </li>
               </ol>
             </section>

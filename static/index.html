@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#0067c0">
   <title>Audit Local · 生产现场过程监督检查与整改闭环系统</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/css/base.css">
@@ -37,11 +38,9 @@
       <nav class="nav" id="primary-nav" aria-label="主导航">
         <button class="nav-item" :class="{ active: navActive === 'dashboard' }" :aria-current="navActive === 'dashboard' ? 'page' : null" @click="navigate('dashboard')">
           <sa-icon name="dashboard"></sa-icon><span>检查工作台</span>
-          <span class="nav-dot" v-if="navActive === 'dashboard'"></span>
         </button>
         <button class="nav-item" :class="{ active: navActive === 'templates' }" :aria-current="navActive === 'templates' ? 'page' : null" @click="navigate('templates')">
           <sa-icon name="template"></sa-icon><span>检查表模板</span>
-          <span class="nav-dot" v-if="navActive === 'templates'"></span>
         </button>
       </nav>
 
