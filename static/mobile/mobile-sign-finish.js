@@ -46,7 +46,7 @@
       ctx.lineWidth = 3.4;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      ctx.strokeStyle = '#0f2740';
+      ctx.strokeStyle = '#1b1b1b';
       this.sigCtx = ctx;
       this.sigHasStroke = false;
       this.sigDrawing = false;

@@ -803,11 +803,6 @@
           this.generatingRectify = false;
         }
       },
-      async onReceiptFiles(e) {
-        const files = Array.from(e.target.files || []);
-        e.target.value = '';
-        if (files.length) await this.importReceipts(files);
-      },
       async importReceipts(files) {
         const list = Array.from(files || []);
         if (!list.length || this.importingReceipts || this.generatingRectify) return;
@@ -1163,8 +1158,8 @@
             text: text,
             width: 196,
             height: 196,
-            colorDark: '#14252d',
-            colorLight: '#fffdf8',
+            colorDark: '#1b1b1b',
+            colorLight: '#ffffff',
             correctLevel: window.QRCode.CorrectLevel ? window.QRCode.CorrectLevel.M : 1,
           });
         } catch (e) {
@@ -1240,17 +1235,10 @@
             </div>
           </div>
           <div class="editor-actions">
-            <button class="btn mobile-entry-btn" :disabled="mobileLinkBusy" title="生成局域网二维码，用手机离线 PWA 现场检查" @click="openMobileLink">
+            <button v-if="!reviewMode" class="btn secondary" :disabled="mobileLinkBusy" title="生成局域网二维码，用手机离线 PWA 现场检查" @click="openMobileLink">
               <sa-icon :name="mobileLinkBusy ? 'refresh' : 'smartphone'" :class="{ spin: mobileLinkBusy }"/><span>扫码用手机现场检查</span>
             </button>
-            <button class="btn rectify-gen-btn" :disabled="generatingRectify || importingReceipts || !!exporting" title="仅把待评审 / 被驳回的 NC 打包成免安装单文件 HTML，发给责任部门断网双击填报" @click="generateRectifyHtml">
-              <sa-icon :name="generatingRectify ? 'refresh' : 'package'" :class="{ spin: generatingRectify }"/><span>{{ generatingRectify ? '生成中…' : '生成整改分发包' }}</span>
-            </button>
-            <label class="btn rectify-import-btn file-btn" :class="{ disabled: importingReceipts || generatingRectify || !!exporting }" title="支持一次多选多份 .json / .xml 回执，按 nc_id 智能合并，不覆盖其他部门与主表数据" role="button" tabindex="0" :aria-disabled="importingReceipts || generatingRectify || !!exporting ? 'true' : 'false'" aria-label="导入整改回执（可一次多选多份 JSON 或 XML）" @keydown.enter.self.prevent="$event.currentTarget.click()" @keydown.space.self.prevent="$event.currentTarget.click()">
-              <input type="file" accept=".json,.xml,application/json,application/xml,text/xml" multiple tabindex="-1" :disabled="importingReceipts || generatingRectify" @change="onReceiptFiles">
-              <sa-icon :name="importingReceipts ? 'refresh' : 'upload'" :class="{ spin: importingReceipts }"/><span>{{ importingReceipts ? '合并中…' : '导入整改回执' }}</span>
-            </label>
-            <button class="btn ghost" :disabled="saving || !dirty" @click="save(false)">
+            <button class="btn" :class="dirty ? 'primary' : 'ghost'" :disabled="saving || !dirty" title="保存到本机 data/records" @click="save(false)">
               <sa-icon :name="saving ? 'refresh' : 'save'" :class="{ spin: saving }"/>{{ saving ? '保存中…' : '保存' }}
             </button>
             <button class="btn secondary" :disabled="!!exporting" @click="exportRecord('docx')">

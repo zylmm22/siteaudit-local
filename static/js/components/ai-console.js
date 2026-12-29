@@ -207,8 +207,8 @@
           </div>
           <div class="ai-console-actions">
             <button type="button" class="ai-icon-btn" title="重新检测 RapidOCR 与 Ollama 状态" aria-label="重新检测本地 AI 引擎状态" :disabled="loadingStatus" @click="refresh()"><sa-icon name="refresh" :size="15" :class="{ spin: loadingStatus }"/></button>
-            <button type="button" class="btn small ghost ai-settings-btn" @click="openSettings"><sa-icon name="settings" :size="15"/>AI 设置</button>
-            <button type="button" class="btn small ai-batch-btn" :disabled="batchRunning || !pendingCount || !!aiBusy" :title="pendingCount ? '逐张串行识别，带实时进度，可随时中断' : '所有现场照片均已完成 AI 识别（可对单张照片再次运行其他模式）'" @click="startBatch">
+            <button type="button" class="btn small secondary" @click="openSettings"><sa-icon name="settings" :size="15"/>AI 设置</button>
+            <button type="button" class="btn small primary" :disabled="batchRunning || !pendingCount || !!aiBusy" :title="pendingCount ? '逐张串行识别，带实时进度，可随时中断' : '所有现场照片均已完成 AI 识别（可对单张照片再次运行其他模式）'" @click="startBatch">
               <sa-icon :name="batchRunning ? 'refresh' : 'sparkles'" :size="15" :class="{ spin: batchRunning }"/>一键批量 AI 识别全部待分析照片<span class="ai-count" v-if="pendingCount">（{{ pendingCount }}）</span>
             </button>
           </div>

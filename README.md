@@ -1,10 +1,6 @@
-- 
+ # 🏭 SiteAudit Local
 
-- <div align="center">
-
-  # 🏭 SiteAudit Local
-
-  **零中心服务器 · 全离线闭环 · 本地 AI 赋能的生产现场过程监督检查与整改闭环系统**
+  **零中心服务器 · 全离线闭环 · 本地 AI 赋能的生产现场过程监督检查与整改闭环系统。**
 
   ![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12-3776AB?logo=python&logoColor=white)
   ![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20%2B%20Uvicorn-009688?logo=fastapi&logoColor=white)

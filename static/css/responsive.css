@@ -1,5 +1,5 @@
 /* ==========================================================================
-   SiteAudit Local · 响应式布局（笔记本 / 平板 / 手机窄屏）
+   SiteAudit Local · 响应式布局（笔记本 / 平板 / 手机窄屏）· Windows 11 Fluent 风格
    ========================================================================== */
 
 @media (max-width: 1280px) {
@@ -20,20 +20,21 @@
 }
 
 @media (max-width: 860px) {
-  .sidebar { width: 260px; transform: translateX(-102%); transition: transform .24s ease; box-shadow: 20px 0 50px rgba(0, 0, 0, .25); }
+  .sidebar { width: 260px; transform: translateX(-102%); transition: transform .24s cubic-bezier(.1, .9, .2, 1); box-shadow: 20px 0 50px rgba(0, 0, 0, .2); }
   .sidebar.open { transform: none; }
   .sidebar-close { display: inline-grid !important; position: absolute; top: 3px; right: 0; margin-left: 0; }
   .sidebar .brand { padding-right: 34px; }
   .sidebar .brand-name { font-size: 17px; }
-  .sidebar .brand-seal { width: 40px; height: 40px; font-size: 24px; }
+  .sidebar .brand-seal { width: 38px; height: 38px; font-size: 21px; }
   .main { margin-left: 0; padding: 74px 16px 50px; }
-  .mobile-topbar { position: fixed; top: 0; left: 0; right: 0; z-index: 30; display: flex; align-items: center; justify-content: space-between; height: 56px; padding: 0 14px; color: #fff; background: rgba(19, 37, 45, .96); backdrop-filter: blur(8px); }
-  .mobile-topbar .icon-btn { color: #e8e4d9; }
-  .mobile-brand { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; letter-spacing: .2px; }
-  .mobile-brand b { color: #f0a07f; font-weight: 600; }
-  .mobile-status-dot { width: 8px; height: 8px; border-radius: 50%; background: #4fd1a5; box-shadow: 0 0 0 4px rgba(79, 209, 165, .15); }
+  /* 窄屏顶栏同样使用浅色亚克力，与桌面侧栏的 Mica 材质保持一致 */
+  .mobile-topbar { position: fixed; top: 0; left: 0; right: 0; z-index: 30; display: flex; align-items: center; justify-content: space-between; height: 56px; padding: 0 14px; color: var(--ink); background: rgba(249, 251, 253, .86); -webkit-backdrop-filter: var(--mica-blur); backdrop-filter: var(--mica-blur); border-bottom: 1px solid rgba(0, 0, 0, .06); }
+  .mobile-topbar .icon-btn { color: var(--ink-2); }
+  .mobile-brand { display: flex; align-items: center; gap: 8px; font-family: var(--font-display); font-size: 15px; font-weight: 600; letter-spacing: .1px; }
+  .mobile-brand b { color: var(--accent); font-weight: 600; }
+  .mobile-status-dot { width: 8px; height: 8px; border-radius: 50%; background: #13a10e; box-shadow: 0 0 0 3px rgba(19, 161, 14, .16); }
   .page-head { flex-direction: column; align-items: stretch; gap: 14px; }
-  .page-head h1 { font-size: 28px; }
+  .page-head h1 { font-size: 24px; }
   .page-actions { justify-content: flex-start; }
   .dash-aside { grid-template-columns: 1fr; }
   .record-row { grid-template-columns: minmax(0, 1fr) 96px; gap: 10px; }
@@ -41,7 +42,7 @@
   .editor-head { flex-direction: column; align-items: stretch; }
   .editor-actions { justify-content: flex-start; }
   .score-ribbon { align-items: flex-start; }
-  .ribbon-stats { width: 100%; justify-content: space-between; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, .12); }
+  .ribbon-stats { width: 100%; justify-content: space-between; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, .22); }
   .ribbon-stats div { flex: 1; padding: 0; border-left: none; }
   .ribbon-nc { width: 100%; justify-content: center; }
   .prev-item { grid-template-columns: 1fr; }
@@ -54,9 +55,7 @@
   .status-seg { margin-left: 40px; }
   .sub-reset { margin-left: 0; }
   .tpl-editor-head { flex-wrap: wrap; }
-  .tpl-editor-bar { flex-direction: column; align-items: stretch; }
-  .form-row.inline-name { flex-direction: column; align-items: stretch; }
-  .form-row.inline-name .input { max-width: none; }
+  .tpl-editor-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px 14px; }
   .tpl-editor-body { padding: 12px; }
   .tpl-edit-item { grid-template-columns: 1fr; gap: 8px; }
   .tpl-edit-index { flex-direction: row; align-items: center; }
@@ -83,6 +82,7 @@
   .modal-backdrop { padding: 10px; }
   .modal { max-height: calc(100vh - 20px); }
   .toast-stack { left: 10px; right: 10px; bottom: 14px; width: auto; max-width: none; transform: none; align-items: stretch; }
-  .editor-title h1 { font-size: 22px; }
+  .editor-title h1 { font-size: 21px; }
   .score-hero { min-width: 0; }
+  .tpl-editor-bar { grid-template-columns: 1fr; }
 }

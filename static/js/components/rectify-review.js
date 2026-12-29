@@ -163,7 +163,7 @@
           <div class="review-summary-left">
             <div class="eyebrow">RECTIFICATION REVIEW · 整改闭环</div>
             <h2>NC 整改评审对比台</h2>
-            <p>逐项对照“整改前现场证据”与“责任部门回执”：接受并关闭会自动记录当天为关闭日期；驳回重改会保留驳回意见，再次生成整改分发包时只打包待评审 / 被驳回的 NC。</p>
+            <p>逐项对照整改前现场证据与责任部门回执：接受关闭自动记录当天为关闭日期；驳回重改保留驳回意见，再次生成分发包时仅打包待评审 / 被驳回的 NC。</p>
           </div>
           <div class="review-summary-stats">
             <div class="rs-stat"><strong>{{ counts.total }}</strong><span>NC 总数</span></div>
@@ -172,10 +172,10 @@
             <div class="rs-stat danger"><strong>{{ counts.rejected }}</strong><span>驳回重改</span></div>
           </div>
           <div class="review-summary-actions">
-            <button type="button" class="btn small primary" :disabled="busy" @click="requestGenerate" title="仅把待评审 / 被驳回的 NC 打包成免安装单文件 HTML"><sa-icon name="package" :size="15"/>生成整改分发包</button>
-            <label class="btn small secondary file-btn" :class="{ disabled: busy }" title="支持一次多选多份 .json / .xml 回执，按 nc_id 智能合并" role="button" tabindex="0" :aria-disabled="busy ? 'true' : 'false'" aria-label="导入整改回执（可一次多选多份 JSON 或 XML）" @keydown.enter.self.prevent="$event.currentTarget.click()" @keydown.space.self.prevent="$event.currentTarget.click()">
+            <button type="button" class="btn primary" :disabled="busy" @click="requestGenerate" title="仅把待评审 / 被驳回的 NC 打包成免安装单文件 HTML，发给责任部门断网双击填报"><sa-icon name="package" :size="16"/>生成整改分发包</button>
+            <label class="btn secondary file-btn" :class="{ disabled: busy }" title="支持一次多选多份 .json / .xml 回执，按 nc_id 智能合并，不覆盖其他部门与主表数据" role="button" tabindex="0" :aria-disabled="busy ? 'true' : 'false'" aria-label="导入整改回执（可一次多选多份 JSON 或 XML）" @keydown.enter.self.prevent="$event.currentTarget.click()" @keydown.space.self.prevent="$event.currentTarget.click()">
               <input type="file" accept=".json,.xml,application/json,application/xml,text/xml" multiple tabindex="-1" :disabled="busy" @change="onFiles">
-              <sa-icon name="upload" :size="15"/>导入整改回执
+              <sa-icon name="upload" :size="16"/><span>{{ busy ? '处理中…' : '导入整改回执' }}</span>
             </label>
           </div>
         </div>

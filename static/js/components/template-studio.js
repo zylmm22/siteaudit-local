@@ -313,7 +313,7 @@
                 <input id="tplLibName" class="input" v-model="editing.name" maxlength="80" placeholder="如：供方调查表（通用）" data-autofocus>
               </div>
               <div class="form-row inline-name">
-                <label for="tplDocName">模板文档名称（template_name）</label>
+                <label for="tplDocName">模板文档名称</label>
                 <input id="tplDocName" class="input" v-model="editing.template_name" maxlength="60" placeholder="如：过程监督检查记录 / 供方调查表">
               </div>
               <div class="form-row inline-name">
