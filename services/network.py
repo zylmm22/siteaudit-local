@@ -12,7 +12,11 @@
 from __future__ import annotations
 
 import ipaddress
+import locale
+import os
+import re
 import socket
+import subprocess
 
 try:  # 可选依赖：缺失时自动退回 UDP 路由 + 主机名解析
     import psutil  # type: ignore
@@ -192,3 +196,87 @@ def get_network_interfaces() -> list[dict]:
 def get_lan_ips() -> list[str]:
     """返回本机可用局域网 IPv4 地址列表（最优在前；不含回环与 169.254.x.x）。"""
     return [item["ip"] for item in detect_network_interfaces()]
+
+
+def detect_bind_scope(port: int) -> str:
+    """判断本机 TCP 端口当前实际监听范围。
+
+    返回：
+    - ``"loopback"``：只监听 127.0.0.1 / ::1（手机等局域网设备无法访问）；
+    - ``"all"`` / ``"lan"``：监听 0.0.0.0 / :: 或具体局域网地址（可被局域网访问）；
+    - ``"unknown"``：无法确定（例如测试客户端未真正占用端口，按可访问处理）。
+    """
+    if not port:
+        return "unknown"
+    if psutil is not None:
+        try:
+            addrs: list[str] = []
+            for conn in psutil.net_connections(kind="tcp"):
+                try:
+                    if conn.status == psutil.CONN_LISTEN and conn.laddr and int(conn.laddr.port) == int(port):
+                        addrs.append(str(conn.laddr.ip or ""))
+                except Exception:
+                    continue
+            if addrs:
+                if any(ip in ("0.0.0.0", "::", "") for ip in addrs):
+                    return "all"
+                if all(ip in ("127.0.0.1", "::1", "localhost") for ip in addrs):
+                    return "loopback"
+                return "lan"
+        except Exception:
+            pass
+    # 回退：读取当前进程命令行里的 --host（uvicorn CLI 未指定 --host 时默认 127.0.0.1）
+    try:
+        cmdline = " ".join(psutil.Process().cmdline()) if psutil is not None else ""
+    except Exception:
+        cmdline = ""
+    m = re.search(r"--host(?:=|\s+)([^\s\"']+)", cmdline)
+    host = (m.group(1) if m else os.environ.get("SITE_AUDIT_HOST", "")).strip().lower()
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return "loopback"
+    if host:
+        return "all"
+    if "uvicorn" in cmdline.lower() and "run_server.py" not in cmdline.lower():
+        return "loopback"
+    return "unknown"
+
+
+def _decode_console(raw: bytes) -> str:
+    """解码 Windows 控制台命令输出（中文系统可能是 GBK/CP936，也可能是 UTF-8）。"""
+    for enc in ("utf-8", locale.getpreferredencoding(False), "gbk", "cp936"):
+        try:
+            return raw.decode(enc)
+        except Exception:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def get_current_wifi_info() -> dict:
+    """读取 Windows 当前已连接的 WLAN 名称与加密方式（只读 SSID / 认证类型，绝不读取或返回密码）。"""
+    info = {"available": False, "ssid": "", "auth": "", "platform": os.name}
+    if os.name != "nt":
+        return info
+    try:
+        proc = subprocess.run(
+            ["netsh", "wlan", "show", "interfaces"],
+            capture_output=True,
+            timeout=4,
+            check=False,
+        )
+        text = _decode_console(proc.stdout or b"")
+    except Exception:
+        return info
+    ssid = ""
+    auth = ""
+    for line in text.splitlines():
+        s = line.strip()
+        m = re.match(r"^SSID\s*:\s*(.+?)\s*$", s, re.IGNORECASE)
+        if m and not ssid:
+            ssid = m.group(1).strip()
+            continue
+        m = re.match(r"^(?:身份验证|Authentication)\s*[:：]\s*(.+?)\s*$", s, re.IGNORECASE)
+        if m and not auth:
+            auth = m.group(1).strip()
+    if ssid:
+        info.update({"available": True, "ssid": ssid, "auth": auth})
+    return info

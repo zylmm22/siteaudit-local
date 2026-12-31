@@ -67,8 +67,9 @@ from services.domain import (
 )
 from services.errors import NotFoundError, ServiceError, ValidationError
 from services.https_cert import ensure_cert
-from services.mobile_sync import sync_mobile_form, sync_mobile_zip, sync_result_payload
-from services.network import get_lan_ips, get_network_interfaces
+from services.mobile_sync import sync_mobile_form, sync_mobile_zip, sync_result_payload, with_signature_baseline
+from services.network import detect_bind_scope, get_current_wifi_info, get_lan_ips, get_network_interfaces
+from services.offline_task import offline_task_filename, render_offline_task_html
 from services.parsers import parse_template_file
 from services.pdf_exporter import export_pdf
 from services.rectify_routes import build_rectify_router
@@ -227,8 +228,21 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         return JSONResponse(status_code=500, content={"detail": f"服务器内部错误：{exc}", "code": "internal_error"})
 
     # ------------------------------------------------------------------ 静态资源
+    class _NoCacheStaticFiles(StaticFiles):
+        """静态 JS / CSS 每次加载都要求浏览器重新验证（ETag / Last-Modified）。
+
+        本地工具升级后常出现 index.html 已刷新、个别脚本（如 api.js）仍命中旧缓存，
+        导致前端调用新接口时报 “xxx is not a function”。禁止强缓存即可避免。
+        """
+
+        async def get_response(self, path: str, scope):
+            response = await super().get_response(path, scope)
+            if getattr(response, "status_code", 500) < 400:
+                response.headers["Cache-Control"] = "no-cache"
+            return response
+
     if STATIC_DIR.is_dir():
-        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+        app.mount("/static", _NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static")
     app.mount("/media", StaticFiles(directory=str(storage.images_dir)), name="media")
 
     @app.get("/", include_in_schema=False)
@@ -486,7 +500,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
 
     # ------------------------------------------------------------------ 手机端联动（第 2 阶段）
     @app.get("/api/mobile/link/{record_id}", tags=["手机端"])
-    async def mobile_link(
+    def mobile_link(
         record_id: str,
         request: Request,
         ip: str | None = None,
@@ -552,10 +566,23 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         http_port = int(state_http)
         https_port = int(state_https)
 
+        # 判断实际监听范围：若服务只绑定 127.0.0.1（例如用 uvicorn --host 127.0.0.1 启动），
+        # 任何局域网 IP 都不可达，必须明确提示改用 start.bat，而不是继续展示一个打不开的二维码。
+        http_scope = detect_bind_scope(http_port)
+        https_scope = detect_bind_scope(https_port) if https_available else "unknown"
+        http_lan_ok = http_scope != "loopback"
+        https_lan_ok = bool(https_available) and https_scope != "loopback"
+        loopback_only = not http_lan_ok and not https_lan_ok
+        https_available = https_available and https_lan_ok
+
         protocols: list[dict[str, Any]] = []
-        if https_available:
+        if https_lan_ok:
             protocols.append({"scheme": "https", "port": https_port, "label": f"HTTPS :{https_port}（推荐 · 可离线缓存）", "recommended": True})
-        protocols.append({"scheme": "http", "port": http_port, "label": f"HTTP :{http_port}（备用 · 无需信任证书）", "recommended": not https_available})
+        if http_lan_ok:
+            protocols.append({"scheme": "http", "port": http_port, "label": f"HTTP :{http_port}（备用 · 无需信任证书）", "recommended": not https_lan_ok})
+        if not protocols:
+            # 仅本机回环监听：保留占位协议避免后续索引报错；前端依据 loopback_only 显示修复指引
+            protocols.append({"scheme": "http", "port": http_port, "label": f"HTTP :{http_port}", "recommended": True})
 
         req_scheme_wanted = (scheme or protocol or "").strip().lower()
         req_port_wanted = int(port) if isinstance(port, int) and 1 <= int(port) <= 65535 else None
@@ -658,6 +685,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         http_url = f"http://{sel_ip}:{http_port}{mobile_path}"
 
         warnings: list[str] = []
+        if loopback_only:
+            warnings.append("当前服务只监听本机 127.0.0.1，手机无法访问。请关闭当前启动窗口，双击项目目录下的 start.bat 重新启动（自动监听 0.0.0.0）；或改用「离线任务文件」发给检查员。")
         if ignored_override:
             warnings.append(f"已忽略过期的固定地址 {ignored_override}（当前网络未检测到该地址），已自动使用当前探测到的最优地址。")
         if not lan_ok and manual_entry is None:
@@ -691,6 +720,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
 
         payload = {
             "record_id": record_id,
+            "loopback_only": loopback_only,
+            "bind_scope": {"http": http_scope, "https": https_scope},
             "lan_ip": sel_ip,
             "lan_ips": ip_list,
             "interfaces": interfaces,
@@ -740,7 +771,35 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     @app.get("/api/mobile/task/{record_id}", tags=["手机端"])
     async def mobile_get_task(record_id: str):
         record = storage.get_record(record_id)
-        return JSONResponse(content=record, headers={"Cache-Control": "no-store"})
+        # 附带签名基线指纹（仅下发，不落盘）：手机回传时据此判断签名是否被检查员重写
+        return JSONResponse(content=with_signature_baseline(record), headers={"Cache-Control": "no-store"})
+
+    # 以下接口内部有阻塞调用（netsh 命令、PS 图片压缩、psutil 连接扫描），用普通 def 让 FastAPI 放到工作线程执行，
+    # 避免卡住事件循环拖慢其他请求（如弹窗打开时每 3 秒一次的手机链接轮询）。
+    @app.get("/api/mobile/wifi_info", tags=["手机端"])
+    def mobile_wifi_info():
+        """读取当前 Windows 已连接 Wi-Fi 的名称 / 加密方式（只读，不返回密码），用于预填 Wi-Fi 连接二维码。"""
+        return JSONResponse(content=get_current_wifi_info(), headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/mobile/offline_task/{record_id}", tags=["手机端"])
+    def mobile_offline_task(record_id: str):
+        """导出 100% 自包含的离线检查任务 HTML（微信发送给不在电脑身边的检查员）。
+
+        检查员离线完成后导出 *_offline_return.json 回传，由
+        POST /api/mobile/sync_upload（.json）合并进原记录。
+        """
+        record = storage.get_record(record_id)
+        html = render_offline_task_html(record, storage)
+        filename = offline_task_filename(record_id)
+        return Response(
+            content=html.encode("utf-8"),
+            media_type="text/html; charset=utf-8",
+            headers={
+                "Content-Disposition": content_disposition(filename, f"{record_id}_offline_task.html"),
+                "Cache-Control": "no-store",
+                "X-SiteAudit-Format": "offline-task-html",
+            },
+        )
 
     async def _collect_form_images(images: list[UploadFile] | None) -> list[tuple[str, bytes]]:
         result: list[tuple[str, bytes]] = []

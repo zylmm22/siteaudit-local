@@ -114,6 +114,23 @@
       fd.append('file', file, file.name);
       return requestJSON('/api/mobile/sync_upload', { method: 'POST', body: fd });
     },
+    getWifiInfo() {
+      return requestJSON('/api/mobile/wifi_info', { cache: 'no-store' });
+    },
+    async downloadOfflineTask(recordId) {
+      const url = `/api/mobile/offline_task/${encodeURIComponent(recordId)}`;
+      let res;
+      try {
+        res = await fetch(url, { method: 'GET', headers: withToken(), cache: 'no-store' });
+      } catch (e) {
+        throw new Error('无法连接本机服务，请确认 start.bat 窗口仍在运行。');
+      }
+      if (!res.ok) throw await parseError(res);
+      const blob = await res.blob();
+      const fallback = `${recordId}_离线检查任务.html`;
+      const filename = SA.guessFilename(res.headers.get('Content-Disposition'), fallback);
+      return { blob, filename };
+    },
 
     // ---------------- 第 3 阶段：本地离线 AI（RapidOCR + 本机 Ollama）
     getAiStatus() { return requestJSON('/api/ai/status'); },

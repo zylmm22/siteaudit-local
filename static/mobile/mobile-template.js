@@ -293,28 +293,28 @@
 
         <div class="m-card m-channel">
           <div class="m-channel-head"><span class="m-ch-badge">通道 A</span><h3>局域网一键回传 PC</h3></div>
-          <p>手机连回笔记本热点或同一 Wi-Fi 后，将记录与压缩后的照片打包发送到 PC 主控台。</p>
+          <p>连回同一 Wi-Fi 或热点后，把记录与压缩照片打包回传到 PC。</p>
           <button class="m-btn primary big full" :disabled="finishBusy || !online" @click="uploadToPC">
-            <m-icon :name="finishBusy ? 'refresh' : 'wifi'" :size="20" :class="{ spin: finishBusy }"/>{{ finishBusy ? '正在回传…' : '回传到 PC' }}
+            <m-icon :name="finishBusy ? 'refresh' : 'wifi'" :size="18" :class="{ spin: finishBusy }"/>{{ finishBusy ? '正在回传…' : '回传到 PC' }}
           </button>
           <p class="m-hint warn" v-if="!online"><m-icon name="wifiOff" :size="14"/>当前处于离线状态，请先关闭飞行模式并连接与 PC 相同的网络。</p>
         </div>
 
         <div class="m-card m-channel">
           <div class="m-channel-head"><span class="m-ch-badge alt">通道 B</span><h3>纯离线导出数据包</h3></div>
-          <p>完全不依赖网络：把 record.json 与压缩后的照片打包成 ZIP 下载到手机，可通过微信 / 数据线传回 PC，在 PC 工作台“导入手机离线数据包”载入。</p>
+          <p>不依赖网络：把记录与压缩照片打包为 ZIP，传回 PC 后在「导入手机数据包」中载入。</p>
           <button class="m-btn secondary big full" :disabled="finishBusy" @click="downloadZip">
-            <m-icon name="download" :size="20"/>导出 {{ record.meta.record_id }}_mobile.zip
+            <m-icon name="download" :size="18"/>导出 {{ record.meta.record_id }}_mobile.zip
           </button>
           <button v-if="shareSupported" class="m-btn ghost full m-share-btn" :disabled="finishBusy" @click="shareZip">
-            <m-icon name="share" :size="18"/>分享 / 发送数据包
+            <m-icon name="share" :size="17"/>分享 / 发送数据包
           </button>
         </div>
 
         <div v-if="finishMsg" class="m-result" :class="uploadOk ? 'ok' : 'err'" role="status" aria-live="polite">
-          <m-icon :name="uploadOk ? 'check' : 'alert'" :size="18"/><span>{{ finishMsg }}</span>
+          <m-icon :name="uploadOk ? 'check' : 'alert'" :size="17"/><span>{{ finishMsg }}</span>
         </div>
-        <p class="m-hint center">回传成功后，即可在 PC 主控台打开该记录并导出带电子签名的 Word / PDF。</p>
+        <p class="m-hint center">回传成功后，可在 PC 主控台打开记录并导出 Word / PDF。</p>
       </div>
     </div>
 

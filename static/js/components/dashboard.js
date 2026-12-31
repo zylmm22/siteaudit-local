@@ -13,6 +13,7 @@
       return {
         records: [],
         templates: [],
+        recordFilter: 'all',           // 'all' 全部 | 'draft' 草稿 | 'done' 已完成/已归档 | 'open_nc' 含待闭环 NC
         loading: true,
         loadError: '',
         importing: false,
@@ -33,6 +34,33 @@
         const done = this.records.filter((r) => r.status === 'completed' || r.status === 'closed').length;
         const openNc = this.records.reduce((sum, r) => sum + (r.open_nc_count || 0), 0);
         return { total, draft, done, openNc };
+      },
+      filteredRecords() {
+        if (this.recordFilter === 'draft') return this.records.filter((r) => r.status === 'draft');
+        if (this.recordFilter === 'done') return this.records.filter((r) => r.status === 'completed' || r.status === 'closed');
+        if (this.recordFilter === 'open_nc') return this.records.filter((r) => (r.open_nc_count || 0) > 0);
+        return this.records;
+      },
+      recordFilterHint() {
+        const n = this.filteredRecords.length;
+        if (this.recordFilter === 'draft') return `进行中的草稿 · ${n} 条`;
+        if (this.recordFilter === 'done') return `已完成 / 已归档 · ${n} 条`;
+        if (this.recordFilter === 'open_nc') return `含待闭环不符合项 · ${n} 条`;
+        return '本地归档 · 按最近更新排序';
+      },
+      filterEmptyTitle() {
+        return {
+          draft: '没有进行中的草稿',
+          done: '还没有已完成或已归档的任务',
+          open_nc: '没有待闭环的不符合项',
+        }[this.recordFilter] || '没有符合条件的检查任务';
+      },
+      filterEmptyDesc() {
+        return {
+          draft: '所有检查任务都已完成或归档；点击上方“全部检查任务”可查看全部记录。',
+          done: '完成现场检查并将任务标记为已完成或已归档后，会出现在这里。',
+          open_nc: '当前任务的不符合项均已关闭，或尚未生成待整改的 NC 卡片。',
+        }[this.recordFilter] || '换一个条件试试，或点击“查看全部任务”。';
       },
       selectedTemplate() {
         return this.templates.find((t) => t.template_id === this.newForm.template_id) || null;
@@ -70,6 +98,10 @@
       }
     },
     methods: {
+      setRecordFilter(filter) {
+        const allowed = ['all', 'draft', 'done', 'open_nc'];
+        this.recordFilter = allowed.indexOf(filter) >= 0 ? filter : 'all';
+      },
       async load() {
         this.loading = true;
         this.loadError = '';
@@ -209,15 +241,17 @@
         const file = e.target.files && e.target.files[0];
         e.target.value = '';
         if (!file || this.importingMobile) return;
-        if (!/\.zip$/i.test(file.name || '')) {
-          this.$root.toast('请选择手机端导出的 *_mobile.zip 数据包。', 'warn');
+        const name = file.name || '';
+        const isOfflineReturn = /\.json$/i.test(name);
+        if (!/\.(zip|json)$/i.test(name)) {
+          this.$root.toast('请选择手机端导出的 *_mobile.zip 数据包，或离线检查任务导出的 *_offline_return.json 回传文件。', 'warn', 4600);
           return;
         }
         this.importingMobile = true;
         try {
           const res = await SA.API.uploadMobileZip(file);
           this.$root.toast(
-            `手机离线数据包已导入：${res.record_id}（${res.action === 'updated' ? '更新已有记录' : '新建记录'}）。`,
+            `${isOfflineReturn ? '离线检查回传' : '手机离线数据包'}已导入：${res.record_id}（${res.action === 'updated' ? '更新已有记录' : '新建记录'}）。`,
             'success',
             4200
           );
@@ -249,43 +283,46 @@
             <p class="page-desc">从检查表模板发起现场审核，逐项判定并实时生成 CARA 风格不符合项卡片，最后还原原表导出 Word / PDF。</p>
           </div>
           <div class="page-actions">
-            <button class="btn secondary" :disabled="importingMobile" title="导入手机端离线导出的 *_mobile.zip 数据包" @click="$refs.mobileInput.click()">
+            <button class="btn secondary" :disabled="importingMobile" title="导入手机端 *_mobile.zip 数据包，或离线检查任务导出的 *_offline_return.json 回传文件" @click="$refs.mobileInput.click()">
               <sa-icon :name="importingMobile ? 'refresh' : 'smartphone'" :class="{ spin: importingMobile }"/>{{ importingMobile ? '导入中…' : '导入手机数据包' }}
             </button>
             <button class="btn secondary" :disabled="importing" @click="$refs.importInput.click()">
               <sa-icon :name="importing ? 'refresh' : 'upload'" :class="{ spin: importing }"/>{{ importing ? '导入中…' : '导入归档' }}
             </button>
             <button class="btn primary" @click="openNew()"><sa-icon name="plus"/>新建检查任务</button>
-            <input ref="mobileInput" type="file" accept=".zip,application/zip" hidden @change="onMobileZipFile">
+            <input ref="mobileInput" type="file" accept=".zip,.json,application/zip,application/json" hidden @change="onMobileZipFile">
             <input ref="importInput" type="file" accept=".json,.xml" hidden @change="onImportFile">
           </div>
         </header>
 
-        <div class="stat-grid" role="group" aria-label="任务概览统计">
-          <div class="stat-card stat-total">
-            <div class="stat-icon"><sa-icon name="clipboard" :size="21"/></div>
-            <div><div class="stat-num">{{ stats.total }}</div><div class="stat-label">全部检查任务</div></div>
-            <div class="stat-deco"></div>
-          </div>
-          <div class="stat-card stat-draft">
-            <div class="stat-icon"><sa-icon name="edit" :size="21"/></div>
-            <div><div class="stat-num">{{ stats.draft }}</div><div class="stat-label">进行中的草稿</div></div>
-          </div>
-          <div class="stat-card stat-done">
-            <div class="stat-icon"><sa-icon name="file-check" :size="21"/></div>
-            <div><div class="stat-num">{{ stats.done }}</div><div class="stat-label">已完成 / 已归档</div></div>
-          </div>
-          <div class="stat-card stat-nc">
-            <div class="stat-icon"><sa-icon name="alert-triangle" :size="21"/></div>
-            <div><div class="stat-num">{{ stats.openNc }}</div><div class="stat-label">待闭环不符合项</div></div>
-          </div>
+        <div class="stat-grid" role="group" aria-label="任务概览统计（点击卡片筛选下方检查记录）">
+          <button type="button" class="stat-card stat-total" :class="{ 'is-active': recordFilter === 'all' }" :aria-pressed="recordFilter === 'all' ? 'true' : 'false'" title="点击查看全部检查任务" @click="setRecordFilter('all')">
+            <span class="stat-icon"><sa-icon name="clipboard" :size="21"/></span>
+            <span class="stat-body"><span class="stat-num">{{ stats.total }}</span><span class="stat-label">全部检查任务</span></span>
+            <span class="stat-deco" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="stat-card stat-draft" :class="{ 'is-active': recordFilter === 'draft' }" :aria-pressed="recordFilter === 'draft' ? 'true' : 'false'" title="点击只看进行中的草稿" @click="setRecordFilter('draft')">
+            <span class="stat-icon"><sa-icon name="edit" :size="21"/></span>
+            <span class="stat-body"><span class="stat-num">{{ stats.draft }}</span><span class="stat-label">进行中的草稿</span></span>
+          </button>
+          <button type="button" class="stat-card stat-done" :class="{ 'is-active': recordFilter === 'done' }" :aria-pressed="recordFilter === 'done' ? 'true' : 'false'" title="点击只看已完成 / 已归档任务" @click="setRecordFilter('done')">
+            <span class="stat-icon"><sa-icon name="file-check" :size="21"/></span>
+            <span class="stat-body"><span class="stat-num">{{ stats.done }}</span><span class="stat-label">已完成 / 已归档</span></span>
+          </button>
+          <button type="button" class="stat-card stat-nc" :class="{ 'is-active': recordFilter === 'open_nc' }" :aria-pressed="recordFilter === 'open_nc' ? 'true' : 'false'" title="点击只看含待闭环不符合项的任务" @click="setRecordFilter('open_nc')">
+            <span class="stat-icon"><sa-icon name="alert-triangle" :size="21"/></span>
+            <span class="stat-body"><span class="stat-num">{{ stats.openNc }}</span><span class="stat-label">待闭环不符合项</span></span>
+          </button>
         </div>
 
         <div class="dash-grid">
           <section class="panel records-panel">
             <div class="panel-head">
-              <div><h2>检查记录</h2><p>本地归档 · 按最近更新排序</p></div>
-              <button class="text-btn" @click="load" :disabled="loading"><sa-icon name="refresh" :size="15" :class="{ spin: loading }"/>刷新</button>
+              <div><h2>检查记录</h2><p>{{ recordFilterHint }}</p></div>
+              <div class="panel-tools">
+                <button v-if="recordFilter !== 'all'" type="button" class="text-btn" title="清除筛选，显示全部检查记录" @click="setRecordFilter('all')"><sa-icon name="x" :size="13"/>显示全部</button>
+                <button type="button" class="text-btn" @click="load" :disabled="loading"><sa-icon name="refresh" :size="15" :class="{ spin: loading }"/>刷新</button>
+              </div>
             </div>
 
             <div v-if="loadError" class="inline-alert error">
@@ -307,8 +344,17 @@
               </div>
             </div>
 
+            <div v-else-if="!filteredRecords.length" class="empty-state filter-empty">
+              <div class="empty-illus"><sa-icon :name="recordFilter === 'open_nc' ? 'shield' : (recordFilter === 'done' ? 'file-check' : 'edit')" :size="32"/></div>
+              <h3>{{ filterEmptyTitle }}</h3>
+              <p>{{ filterEmptyDesc }}</p>
+              <div class="empty-actions">
+                <button type="button" class="btn secondary" @click="setRecordFilter('all')"><sa-icon name="clipboard" :size="15"/>查看全部任务</button>
+              </div>
+            </div>
+
             <div v-else class="record-list">
-              <article class="record-row" v-for="r in records" :key="r.record_id" role="button" tabindex="0"
+              <article class="record-row" v-for="r in filteredRecords" :key="r.record_id" role="button" tabindex="0"
                        :aria-label="'打开检查记录 ' + r.record_id + '：' + r.title"
                        @click="$emit('open-record', r.record_id)"
                        @keydown.enter.self.prevent="$emit('open-record', r.record_id)"

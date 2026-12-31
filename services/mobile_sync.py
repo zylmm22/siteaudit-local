@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import json
 import zipfile
 from io import BytesIO
@@ -171,6 +172,36 @@ def _sync_item_photos_soft(item: dict, storage: Storage, record_id: str, lookup:
 
 
 _ROLES = ("leader", "deputy", "members", "auditee")
+DATA_IMAGE_PREFIX = "data:" + "image/"
+
+
+def _sig_fingerprint(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def signature_baseline(record: dict) -> dict[str, str]:
+    """各角色下发时签名图片的指纹（该角色没有图片签名时记为空串）。
+
+    随任务下发给手机 / 离线文件，回传时原样带回；合并时据此判断检查员是否真的重写了签名。
+    """
+    meta = record.get("meta") or {}
+    sigs = meta.get("signatures") or {}
+    imgs = meta.get("signature_images") or {}
+    out: dict[str, str] = {}
+    for role in _ROLES:
+        val = sigs.get(role)
+        img = imgs.get(role)
+        if isinstance(val, str) and val.startswith(DATA_IMAGE_PREFIX):
+            img = val
+        out[role] = _sig_fingerprint(img) if isinstance(img, str) and img.startswith(DATA_IMAGE_PREFIX) else ""
+    return out
+
+
+def with_signature_baseline(record: dict) -> dict:
+    """返回附带 meta.signature_baseline 的副本（仅用于下发手机端，不写入磁盘记录）。"""
+    out = copy.deepcopy(record)
+    out.setdefault("meta", {})["signature_baseline"] = signature_baseline(record)
+    return out
 
 
 def _collect_existing_photos(record: dict) -> list[dict]:
@@ -189,7 +220,14 @@ def _collect_existing_photos(record: dict) -> list[dict]:
     return result
 
 
-def _merge_into_existing(existing: dict, work: dict, storage: Storage, record_id: str, lookup: Callable[[str], bytes | None]) -> dict:
+def _merge_into_existing(
+    existing: dict,
+    work: dict,
+    storage: Storage,
+    record_id: str,
+    lookup: Callable[[str], bytes | None],
+    baseline: dict | None = None,
+) -> dict:
     """以 PC 当前记录为基底，只合并手机端拥有且可编辑的字段。
 
     保护范围：PC/回执写入的当前 NC `rectification` 与 `review`、检查项照片与 AI 参考备注、
@@ -290,15 +328,33 @@ def _merge_into_existing(existing: dict, work: dict, storage: Storage, record_id
     merged["nc_records"] = merged_ncs
     merged["prev_unclosed_ncs"] = merged_prev
 
-    # 签名：手机新写的图片签名或 PC 尚为空的角色采用手机值，避免抹掉手机拉取后 PC 新加的签名
+    # 签名：只有检查员真正重写的手写签名图片才覆盖 PC；文字姓名只在 PC 尚为空时采用。
+    # 手机回传里带着下发时的旧签名图片，若与下发基线指纹一致（检查员没动），保留 PC 当前值，
+    # 避免把 PC 在任务发出后改签的签名悄悄换回旧图。旧客户端不带基线时只在 PC 该角色为空时采用。
+    # normalize_record 会把手机提交的图片 data URL 从 meta.signatures 迁到 meta.signature_images，两处都要检查。
     meta = merged.setdefault("meta", {})
-    m_sigs = (work.get("meta") or {}).get("signatures") or {}
+    m_meta = work.get("meta") or {}
+    m_sigs = m_meta.get("signatures") or {}
+    m_sig_imgs = m_meta.get("signature_images") or {}
     cur_sigs = meta.setdefault("signatures", {})
+    cur_imgs = meta.setdefault("signature_images", {})
+    base_map = baseline if isinstance(baseline, dict) else {}
     for role in _ROLES:
         val = m_sigs.get(role)
-        if isinstance(val, str) and val:
-            if val.startswith("data:image/") or not cur_sigs.get(role):
-                cur_sigs[role] = val
+        img = m_sig_imgs.get(role)
+        if isinstance(val, str) and val.startswith(DATA_IMAGE_PREFIX):
+            img = val
+            val = ""
+        if isinstance(img, str) and img.startswith(DATA_IMAGE_PREFIX):
+            if role in base_map:
+                if _sig_fingerprint(img) == str(base_map.get(role) or ""):
+                    continue  # 与下发时的旧签名一致：检查员未重签
+            elif cur_imgs.get(role) or cur_sigs.get(role):
+                continue  # 旧客户端无基线：不覆盖 PC 已有签名
+            cur_imgs[role] = img
+            cur_sigs[role] = ""
+        elif isinstance(val, str) and val and not cur_sigs.get(role):
+            cur_sigs[role] = val
     return merged
 
 
@@ -316,6 +372,10 @@ def _save_record_with_photos(raw: dict, storage: Storage, lookup: Callable[[str]
         raise ValidationError("手机回传数据缺少 meta 基本信息，无法导入。")
     record_id = validate_id(str(raw.get("meta", {}).get("record_id") or "").strip(), "记录编号")
 
+    # 下发时附带的签名基线指纹：normalize_record 会丢弃未知 meta 字段，须先从原始上传数据取出
+    raw_baseline = raw["meta"].get("signature_baseline")
+    baseline = raw_baseline if isinstance(raw_baseline, dict) else None
+
     # 先做结构校验与规范化（不写图片），避免无效记录落垃圾文件
     work_raw = copy.deepcopy(raw)
     work = normalize_record(work_raw)
@@ -332,6 +392,15 @@ def _save_record_with_photos(raw: dict, storage: Storage, lookup: Callable[[str]
         rect = nc.get("rectification")
         if isinstance(rect, dict):
             _carry_inline_data(s_rect.get("photos_after"), rect.get("photos_after"))
+    src_prevs = list(work_raw.get("prev_unclosed_ncs") or [])
+    for i, prev in enumerate(work.get("prev_unclosed_ncs") or []):
+        if not isinstance(prev, dict):
+            continue
+        s_prev = src_prevs[i] if i < len(src_prevs) and isinstance(src_prevs[i], dict) else {}
+        s_on = s_prev.get("onsite_review") if isinstance(s_prev.get("onsite_review"), dict) else {}
+        on = prev.get("onsite_review")
+        if isinstance(on, dict):
+            _carry_inline_data(s_on.get("photos"), on.get("photos"))
 
     with storage._write_lock:
         existing = storage.get_record(record_id) if storage.record_exists(record_id) else None
@@ -354,7 +423,7 @@ def _save_record_with_photos(raw: dict, storage: Storage, lookup: Callable[[str]
                     _materialize_photo_list(onsite.get("photos"), storage, record_id, lookup)
             merged = work
         else:
-            merged = _merge_into_existing(existing, work, storage, record_id, lookup)
+            merged = _merge_into_existing(existing, work, storage, record_id, lookup, baseline)
 
         record = normalize_record(merged)
         saved = storage.save_record(record)
