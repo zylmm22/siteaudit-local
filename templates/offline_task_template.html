@@ -1,0 +1,1391 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0067c0">
+<meta name="color-scheme" content="light">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="SiteAudit">
+<meta name="robots" content="noindex,nofollow">
+<title>SiteAudit · 离线检查任务</title>
+<!--
+  SiteAudit Local · 离线检查任务单文件模板（由 services/offline_task.py 注入任务数据后生成）
+  约束：100% 自包含 —— 内联样式（来自 static/mobile/mobile.css）+ 内联脚本 + 内嵌任务数据；
+  不引用任何外部 JS / CSS / 字体 / 图片 / CDN，可脱离电脑与局域网，在手机浏览器中离线完成现场检查。
+  回传方式：页面“完成 / 导出”生成 <record_id>_offline_return.json（新增照片以 Base64 内嵌），
+  审核员在 PC 工作台“导入手机数据包”选择该文件，由 /api/mobile/sync_upload 合并到原记录。
+-->
+<style>
+/*__MOBILE_CSS__*/
+
+/* -------------------------------------------------------------------------- 离线任务页补充样式 */
+[hidden] { display: none !important; }
+.m-item-head { cursor: pointer; }
+.m-thumb button::after { inset: -4px; }
+.m-sign-main img { pointer-events: none; }
+.m-result.info { background: var(--m-blue-soft); color: #1f4f74; border: 1px solid rgba(0, 95, 184, .22); }
+.m-result.info .m-icon { color: var(--m-blue); }
+.m-nc-state.state-rejected { background: var(--m-fail-soft); color: var(--m-fail-dark); }
+.m-fetch-btn .m-btn-ico { display: inline-flex; align-items: center; }
+
+/* 离线任务提示条（InfoBar 风格，单行可关闭） */
+.m-offline-tip { display: flex; align-items: center; gap: 6px; min-height: 32px; margin-bottom: 8px; padding: 3px 4px 3px 9px; border-radius: var(--m-ctrl); border: 1px solid rgba(0, 103, 192, .2); background: rgba(0, 103, 192, .07); color: #1f4f74; font-size: 12px; line-height: 1.45; }
+.m-offline-tip > .m-icon { flex: none; color: var(--m-primary); }
+.m-offline-tip-text { flex: 1; min-width: 0; }
+.m-offline-tip-close { flex: none; width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: none; border-radius: var(--m-ctrl); background: rgba(0, 103, 192, .1); color: #1f4f74; cursor: pointer; }
+
+@media (min-width: 700px) {
+  .m-topbar { padding-left: max(10px, calc((100vw - 640px) / 2)); padding-right: max(10px, calc((100vw - 640px) / 2)); }
+  .m-bottom-bar { padding-left: max(10px, calc((100vw - 640px) / 2 + 10px)); padding-right: max(10px, calc((100vw - 640px) / 2 + 10px)); }
+  .m-overlay-head { padding-left: max(10px, calc((100vw - 640px) / 2 + 10px)); padding-right: max(10px, calc((100vw - 640px) / 2 + 10px)); }
+}
+</style>
+</head>
+<body>
+<div class="m-app" id="app">
+  <header class="m-topbar compact">
+    <div class="m-topbar-row">
+      <div class="m-top-id" title="离线任务已内置，无需联网；完成后请导出回传文件" role="status" aria-label="离线任务已就绪">
+        <span class="m-top-dot ready" aria-hidden="true"></span>
+        <span class="m-top-seal" aria-hidden="true">审</span>
+        <b class="m-top-rid" id="topRid">—</b>
+      </div>
+      <div class="m-top-stats">
+        <span class="m-top-pill" id="pillProgress" title="已检检查项"><small>进度</small><b>0/0</b></span>
+        <span class="m-top-pill score" id="pillScore" title="当前得分 / 满分"><small>得分</small><b>0</b><i>/0</i></span>
+      </div>
+      <button type="button" class="m-fetch-btn compact" id="btnTopExport" title="导出检查回传文件，通过微信发回审核员" aria-label="导出检查回传文件"><span class="m-btn-ico" id="icoTopExport"></span><span>导出</span></button>
+    </div>
+  </header>
+
+  <main class="m-main">
+    <div class="m-offline-tip" id="offlineTip" role="status" title="本页为离线检查任务文件：无需联网。完成后点击底部“完成 / 导出”，把生成的回传文件通过微信发回审核员。">
+      <span id="icoTip"></span><span class="m-offline-tip-text">离线任务：完成后导出回传文件发回审核员</span>
+      <button type="button" class="m-offline-tip-close" id="tipClose" aria-label="关闭离线任务提示"><span id="icoTipClose"></span></button>
+    </div>
+
+    <section class="m-card m-task-card compact">
+      <div class="m-task-card-top">
+        <h1 class="m-task-title" id="taskTitle">—</h1>
+        <span class="m-save-state dirty" id="dirtyBadge" hidden>待导出</span>
+      </div>
+      <div class="m-task-meta">
+        <span><span id="icoCal"></span><span id="metaDate">—</span></span>
+        <span><span id="icoUser"></span><span id="metaAudited">—</span></span>
+      </div>
+    </section>
+
+    <!-- 上期遗留 NC 复查专区 -->
+    <section class="m-card m-prev-card" id="prevCard" hidden>
+      <button type="button" class="m-prev-head" id="prevToggle" aria-expanded="false" aria-controls="prevList">
+        <span class="m-prev-icon" aria-hidden="true" id="icoPrev"></span>
+        <div class="m-prev-title"><h2 id="prevTitle">上期未闭环问题复查</h2><p id="prevSub"></p></div>
+        <span class="m-chev" id="prevChev" aria-hidden="true">⌄</span>
+      </button>
+      <div class="m-prev-list" id="prevList" hidden></div>
+    </section>
+
+    <div class="m-list-head">
+      <div><h2>检查项目</h2><p id="listSub">— 项 · — 个核查点</p></div>
+      <button type="button" class="m-link-btn" id="btnToggleAll">全部收起</button>
+    </div>
+
+    <div class="m-item-list" id="itemList"></div>
+
+    <section class="m-card m-sign-card">
+      <div class="m-section-head">
+        <div><h2>现场签字确认</h2><p>点击对应角色，在屏幕上手写签名（透明底 PNG 自动保存）</p></div>
+        <span class="m-signed-count" id="signedCount">0/4 已签</span>
+      </div>
+      <div class="m-sign-grid" id="signGrid"></div>
+    </section>
+
+    <div class="m-end-tip"><span id="icoEnd"></span><span>检查完成后，点击底部“完成 / 导出”生成回传文件，并通过微信发回审核员。</span></div>
+  </main>
+
+  <div class="m-bottom-bar compact">
+    <div class="m-bottom-status" id="bottomStatus" title="本机已保存" role="status" aria-live="polite">
+      <span class="m-dot ready" id="bottomDot" aria-hidden="true"></span>
+      <span class="m-bottom-label" id="bottomLabel">已存本机</span>
+    </div>
+    <button type="button" class="m-btn primary m-finish-btn compact" id="btnFinish"><span id="icoFinish"></span>完成 / 导出</button>
+  </div>
+
+  <!-- 完成检查与导出回传 -->
+  <div class="m-overlay m-finish-overlay" id="finishOverlay" role="dialog" aria-modal="true" aria-label="完成检查与导出回传" hidden>
+    <div class="m-overlay-head">
+      <button type="button" class="m-overlay-back" id="finishBack">‹ 返回</button>
+      <h2>完成检查与导出回传</h2><span class="m-overlay-spacer"></span>
+    </div>
+    <div class="m-overlay-body">
+      <div class="m-card m-finish-summary">
+        <div class="m-finish-task" id="finRid">—</div>
+        <h3 id="finTitle">—</h3>
+        <div class="m-finish-stats">
+          <div><b id="finDone">0/0</b><span>已检项</span></div>
+          <div><b id="finScore">0/0</b><span>总得分</span></div>
+          <div><b id="finNc">0</b><span>不符合项</span></div>
+        </div>
+        <p class="m-saved-line"><span id="icoSaved"></span><span id="finSaved">已自动保存在本机浏览器</span></p>
+      </div>
+
+      <div class="m-card m-channel">
+        <div class="m-channel-head"><span class="m-ch-badge">导出</span><h3>生成回传文件，发回审核员</h3></div>
+        <p>包含本次判定、得分、NC、新增照片与手写签名。导出后通过微信发回审核员，在 PC 工作台「导入手机数据包」选择该文件即可合并。</p>
+        <button type="button" class="m-btn primary big full" id="btnExportReturn"><span id="icoExport"></span>导出回传文件 (.json)</button>
+        <button type="button" class="m-btn secondary big full m-share-btn" id="btnShareReturn" hidden><span id="icoShare"></span>分享 / 发送回传文件</button>
+      </div>
+
+      <div class="m-result" id="finishMsg" role="status" aria-live="polite" hidden></div>
+      <p class="m-hint center">建议用手机系统浏览器打开；导出前请保持本页面不要关闭。</p>
+    </div>
+  </div>
+
+  <!-- 全屏手写签名板 -->
+  <div class="m-sig-overlay" id="sigOverlay" role="dialog" aria-modal="true" aria-label="手写签名" hidden>
+    <div class="m-overlay-head">
+      <button type="button" class="m-overlay-back" id="sigCancel">‹ 取消</button>
+      <h2 id="sigTitle">手写签名</h2><span class="m-overlay-spacer"></span>
+    </div>
+    <div class="m-sig-body">
+      <p class="m-hint">请在下方白色区域用手指手写签名，确认后自动保存到本机。</p>
+      <div class="m-sig-canvas-wrap">
+        <canvas id="sigCanvas" class="m-sig-canvas" role="img" aria-label="手写签名区域，用手指绘制"></canvas>
+        <div class="m-sig-baseline" aria-hidden="true"><span>签名区域</span></div>
+      </div>
+      <div class="m-sig-actions">
+        <button type="button" class="m-btn ghost big" id="sigClearBtn"><span id="icoRefresh"></span>重写</button>
+        <button type="button" class="m-btn primary big" id="sigApply" disabled><span id="icoCheck"></span>确认保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 照片大图预览 -->
+  <div class="m-lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="照片大图预览" hidden>
+    <button type="button" class="m-lightbox-close" id="lightboxClose" aria-label="关闭照片预览"></button>
+    <img id="lightboxImg" alt="现场照片">
+    <div class="m-lightbox-cap" id="lightboxCap"></div>
+  </div>
+
+  <div class="m-toasts" id="toasts" aria-live="polite"></div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ---------------------------------------------------------------------- 内嵌任务数据（服务端注入） */
+  const EMBED = /*__OFFLINE_TASK__*/null;
+  if (!EMBED || !EMBED.record || !EMBED.record.meta || !EMBED.record.meta.record_id) {
+    document.body.innerHTML = '<div style="padding:32px;font-family:sans-serif;color:#8f1d13">离线任务数据缺失或损坏，请联系审核员重新导出。</div>';
+    return;
+  }
+  const RECORD_ID = String(EMBED.record.meta.record_id);
+  const GENERATED_AT = String(EMBED.generated_at || '');
+  const STORAGE_PREFIX = 'siteaudit_offline_task_v1::';
+  const STORAGE_KEY = STORAGE_PREFIX + RECORD_ID + '::' + GENERATED_AT;
+  const IDB_NAME = 'siteaudit_offline_task';
+  const IDB_STORE = 'tasks';
+  const ROLES = [
+    { key: 'leader', label: '检查组组长' },
+    { key: 'deputy', label: '检查组副组长' },
+    { key: 'members', label: '检查组成员' },
+    { key: 'auditee', label: '被检查人' }
+  ];
+  const SEVS = ['一般', '严重', '观察项'];
+  const QUICK_DAYS = [3, 7, 15];
+  const PREVIEWS = {};
+
+  /* ---------------------------------------------------------------------- 图标 */
+  const ICON_PATHS = {
+    upload: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'M17 8l-5-5-5 5', 'M12 3v12'],
+    download: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'M7 10l5 5 5-5', 'M12 15V3'],
+    share: ['M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8', 'M16 6l-4-4-4 4', 'M12 2v13'],
+    check: ['M20 6L9 17l-5-5'],
+    x: ['M18 6L6 18', 'M6 6l12 12'],
+    alert: ['M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z', 'M12 9v4', 'M12 17h.01'],
+    info: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z', 'M12 16v-4', 'M12 8h.01'],
+    calendar: ['M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z', 'M16 2v4', 'M8 2v4', 'M3 10h18'],
+    user: ['M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2', 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z'],
+    refresh: ['M23 4v6h-6', 'M1 20v-6h6', 'M3.51 9a9 9 0 0 1 14.85-3.36L23 10', 'M1 14l4.64 4.36A9 9 0 0 0 20.49 15'],
+    camera: ['M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z', 'M12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z'],
+    pen: ['M3 21l3.5-1L20 6.5 17.5 4 4 17.5z', 'M14.5 7l2.5 2.5', 'M3 21h6']
+  };
+  function icon(name, size) {
+    size = size || 20;
+    const paths = ICON_PATHS[name] || ICON_PATHS.info;
+    return '<svg class="m-icon" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths.map(function (d) { return '<path d="' + d + '"></path>'; }).join('') + '</svg>';
+  }
+
+  /* ---------------------------------------------------------------------- 工具函数 */
+  function $(id) { return document.getElementById(id); }
+  function clone(obj) { return JSON.parse(JSON.stringify(obj)); }
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+  function pad2(n) { return String(n).padStart(2, '0'); }
+  function uid(prefix) { return (prefix || 'id_') + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+  function todayISO(offset) {
+    const d = new Date();
+    d.setDate(d.getDate() + (offset || 0));
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+  function uniq(arr) {
+    const out = [];
+    arr.forEach(function (v) { if (v && out.indexOf(v) < 0) out.push(v); });
+    return out;
+  }
+  function safeFilename(name, fallback) {
+    let text = String(name || '').replace(/[\\/:*?"<>|\s]+/g, '_').replace(/^_+|_+$/g, '');
+    if (!text) text = fallback || 'file';
+    return text.slice(-120);
+  }
+  function isDataImage(val) { return typeof val === 'string' && val.indexOf('data:' + 'image/') === 0; }
+
+  /* ---------------------------------------------------------------------- 预览图提取与状态初始化 */
+  function takePreview(photo) {
+    if (photo && typeof photo === 'object' && typeof photo.preview === 'string') {
+      if (photo.id) PREVIEWS[String(photo.id)] = photo.preview;
+      delete photo.preview;
+    }
+  }
+  function ensureShape(rec) {
+    rec.meta = rec.meta || {};
+    if (!rec.meta.signatures || typeof rec.meta.signatures !== 'object') rec.meta.signatures = {};
+    delete rec.meta.signature_images;
+    ROLES.forEach(function (r) { if (typeof rec.meta.signatures[r.key] !== 'string') rec.meta.signatures[r.key] = ''; });
+    rec.checklist_items = Array.isArray(rec.checklist_items) ? rec.checklist_items : [];
+    rec.nc_records = Array.isArray(rec.nc_records) ? rec.nc_records : [];
+    rec.prev_unclosed_ncs = Array.isArray(rec.prev_unclosed_ncs) ? rec.prev_unclosed_ncs : [];
+    rec.checklist_items.forEach(function (it) {
+      it.sub_items = Array.isArray(it.sub_items) ? it.sub_items : [];
+      it.score = Number(it.score) || 0;
+      it.max_score = Number(it.max_score) || 0;
+      it.record_summary = it.record_summary || '';
+      it.resp_dept = it.resp_dept || '';
+      it.resp_person = it.resp_person || '';
+    });
+    rec.nc_records.forEach(function (nc) {
+      nc.photos_before = Array.isArray(nc.photos_before) ? nc.photos_before : [];
+      if (!nc.rectification || typeof nc.rectification !== 'object') nc.rectification = { measures: '', finish_date: '', photos_after: [], resp_sign: '' };
+      if (!nc.review || typeof nc.review !== 'object') nc.review = { decision: 'pending', comment: '', close_date: '' };
+    });
+    rec.prev_unclosed_ncs.forEach(function (p) {
+      if (!p.onsite_review || typeof p.onsite_review !== 'object') p.onsite_review = { result: 'pending', note: '', checked_at: '', photos: [] };
+      p.onsite_review.photos = Array.isArray(p.onsite_review.photos) ? p.onsite_review.photos : [];
+    });
+    return rec;
+  }
+  // 从内嵌记录中提取现有照片预览图（仅用于显示，不随回传文件重复上传）
+  EMBED.record.nc_records && EMBED.record.nc_records.forEach(function (nc) { (nc.photos_before || []).forEach(takePreview); });
+  EMBED.record.prev_unclosed_ncs && EMBED.record.prev_unclosed_ncs.forEach(function (p) { if (p.onsite_review) (p.onsite_review.photos || []).forEach(takePreview); });
+  const BASE_RECORD = ensureShape(EMBED.record);
+
+  const state = { record: clone(BASE_RECORD), dirty: false, prevOpen: true };
+  // 上次在本机保存的进度在脚本末尾通过 restoreSaved() 异步恢复（见“本机持久化”一节）
+
+  function rec() { return state.record; }
+  function meta() { return state.record.meta; }
+  function items() { return state.record.checklist_items; }
+  function ncs() { return state.record.nc_records; }
+  function prevNcs() { return state.record.prev_unclosed_ncs; }
+  function findItem(no) { return items().find(function (it) { return Number(it.item_no) === Number(no); }) || null; }
+  function findNcById(id) { return ncs().find(function (nc) { return nc.nc_id === id; }) || null; }
+  function findNc(itemNo, subId) { return ncs().find(function (nc) { return Number(nc.linked_item_no) === Number(itemNo) && nc.linked_sub_id === subId; }) || null; }
+  function ncsForItem(no) { return ncs().filter(function (nc) { return Number(nc.linked_item_no) === Number(no); }); }
+  function ncsForSub(item, sub) { return sub.status === 'fail' ? ncs().filter(function (nc) { return Number(nc.linked_item_no) === Number(item.item_no) && nc.linked_sub_id === sub.sub_id; }) : []; }
+  function photoSrc(p) { return (p && (p.data || (p.id && PREVIEWS[String(p.id)]))) || ''; }
+  function documentTitle() { const m = meta(); return String(m.document_title || m.title_prefix || '现场检查任务'); }
+
+  /* ---------------------------------------------------------------------- 状态计算 */
+  function itemStatus(item) {
+    const st = item.sub_items.map(function (s) { return s.status; });
+    if (st.indexOf('fail') >= 0) return 'fail';
+    if (st.length && st.every(function (s) { return s === 'pass' || s === 'na'; })) return 'pass';
+    if (st.every(function (s) { return s === 'pending'; })) return 'pending';
+    return 'progress';
+  }
+  function statusLabel(st) { return { pending: '未检', progress: '检查中', pass: '符合', fail: '不符合' }[st] || '未检'; }
+  function doneItems() {
+    return items().filter(function (it) { return it.sub_items.length > 0 && it.sub_items.every(function (s) { return s.status !== 'pending'; }); }).length;
+  }
+  function totalScore() { return items().reduce(function (sum, it) { return sum + (Number(it.score) || 0); }, 0); }
+  function maxTotalScore() { return items().reduce(function (sum, it) { return sum + (Number(it.max_score) || 0); }, 0); }
+  function severityClass(sev) { return { '严重': 'critical', '一般': 'normal', '观察项': 'observation' }[sev] || 'normal'; }
+  function ncDecision(nc) { return (nc.review && nc.review.decision) || 'pending'; }
+  function ncStatusLabel(nc) { const d = ncDecision(nc); return d === 'accepted' ? '已关闭' : (d === 'rejected' ? '驳回重改' : '待整改'); }
+  function ncStateClass(nc) { const d = ncDecision(nc); return d === 'accepted' ? 'state-accepted' : (d === 'rejected' ? 'state-rejected' : ''); }
+  function ncPrefix(recordId) {
+    const rid = String(recordId || '');
+    if (rid.indexOf('GCJL-') === 0) return rid.slice(5);
+    return rid.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'LOCAL';
+  }
+  function nextNcId() {
+    const prefix = ncPrefix(RECORD_ID);
+    const re = new RegExp('^NC-' + prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '-(\\d+)$');
+    let max = 0;
+    const used = new Set(ncs().map(function (nc) { return nc.nc_id; }));
+    used.forEach(function (id) { const m = re.exec(id || ''); if (m) max = Math.max(max, Number(m[1])); });
+    let seq = max + 1;
+    let candidate = 'NC-' + prefix + '-' + pad2(seq);
+    while (used.has(candidate)) { seq += 1; candidate = 'NC-' + prefix + '-' + pad2(seq); }
+    return candidate;
+  }
+  function isUntouchedNc(nc) {
+    if (!nc) return false;
+    const rect = nc.rectification || {};
+    const review = nc.review || {};
+    return !(
+      nc.description ||
+      (nc.photos_before && nc.photos_before.length) ||
+      nc.ai_ocr_note || nc.ai_vision_note ||
+      nc.resp_dept || nc.resp_person || nc.due_date ||
+      rect.measures || rect.finish_date || (rect.photos_after && rect.photos_after.length) || rect.resp_sign ||
+      (review.decision && review.decision !== 'pending') || review.comment || review.close_date
+    );
+  }
+
+  /* ---------------------------------------------------------------------- 渲染：检查项与 NC 卡片 */
+  function ncHtml(nc) {
+    const photos = nc.photos_before || [];
+    const thumbs = photos.length ? '<div class="m-photo-row">' + photos.map(function (p, i) {
+      const src = photoSrc(p);
+      if (!src) return '';
+      return '<div class="m-thumb">'
+        + '<img src="' + src + '" alt="现场照片 ' + (i + 1) + '" data-action="preview-photo" data-nc-id="' + esc(nc.nc_id) + '" data-photo-index="' + i + '" role="button" tabindex="0" aria-label="预览照片 ' + (i + 1) + '">'
+        + '<button type="button" data-action="remove-photo" data-nc-id="' + esc(nc.nc_id) + '" data-photo-index="' + i + '" aria-label="移除照片 ' + (i + 1) + '">' + icon('x', 12) + '</button>'
+        + '</div>';
+    }).join('') + '</div>' : '';
+    const sevButtons = SEVS.map(function (s) {
+      const active = nc.severity === s;
+      return '<button type="button" data-action="set-sev" data-nc-id="' + esc(nc.nc_id) + '" data-sev="' + s + '" class="' + (active ? 'active' : '') + '" aria-pressed="' + (active ? 'true' : 'false') + '">' + s + '</button>';
+    }).join('');
+    const quickButtons = QUICK_DAYS.map(function (d) {
+      return '<button type="button" data-action="quick-due" data-nc-id="' + esc(nc.nc_id) + '" data-days="' + d + '">' + d + ' 天后</button>';
+    }).join('');
+    return ''
+      + '<div class="m-nc" data-nc="' + esc(nc.nc_id) + '">'
+      + '  <div class="m-nc-head"><span class="m-nc-id">' + esc(nc.nc_id) + '</span><span class="m-nc-state ' + ncStateClass(nc) + '">' + ncStatusLabel(nc) + '</span></div>'
+      + '  <label class="m-label" for="desc-' + esc(nc.nc_id) + '">不符合情况描述</label>'
+      + '  <textarea id="desc-' + esc(nc.nc_id) + '" class="m-textarea" rows="3" data-nc-field="description" data-nc-id="' + esc(nc.nc_id) + '" placeholder="描述现场不符合事实，可使用输入法语音转文字…">' + esc(nc.description || '') + '</textarea>'
+      + '  <div class="m-sev-row"><span class="m-label-inline">严重程度</span><div class="m-sev-chips" role="group" aria-label="严重程度">' + sevButtons + '</div></div>'
+      + '  <div class="m-field-head"><span class="m-label">现场拍照留证</span>' + (photos.length ? '<span class="m-count">' + photos.length + ' 张</span>' : '') + '</div>'
+      + thumbs
+      + '  <label class="m-photo-btn primary" role="button" tabindex="0" aria-label="为 ' + esc(nc.nc_id) + ' 拍照留证，可连续拍多张">'
+      + '    <input type="file" accept="image/*" capture="environment" multiple tabindex="-1" data-nc-photo="' + esc(nc.nc_id) + '">' + icon('camera', 20) + '拍照留证（可连续拍多张）'
+      + '  </label>'
+      + '  <div class="m-form-grid">'
+      + '    <label><span class="m-label">责任部门</span><input class="m-input" data-nc-field="resp_dept" data-nc-id="' + esc(nc.nc_id) + '" value="' + esc(nc.resp_dept || '') + '" placeholder="如：品质部"></label>'
+      + '    <label><span class="m-label">责任人</span><input class="m-input" data-nc-field="resp_person" data-nc-id="' + esc(nc.nc_id) + '" value="' + esc(nc.resp_person || '') + '" placeholder="姓名"></label>'
+      + '    <label class="span2"><span class="m-label">整改截止日期</span><input class="m-input" type="date" data-nc-field="due_date" data-nc-id="' + esc(nc.nc_id) + '" value="' + esc(nc.due_date || '') + '"></label>'
+      + '  </div>'
+      + '  <div class="m-quick-dates"><span>快捷期限</span>' + quickButtons + '</div>'
+      + '</div>';
+  }
+
+  function subHtml(item, sub) {
+    const activePass = sub.status === 'pass';
+    const activeFail = sub.status === 'fail';
+    const activeNa = sub.status === 'na';
+    let html = ''
+      + '<div class="m-sub sub-' + sub.status + '" data-sub="' + esc(sub.sub_id) + '">'
+      + '  <div class="m-sub-top"><span class="m-sub-id">' + esc(sub.sub_id) + '</span><p class="m-sub-text">' + esc(sub.text) + '</p></div>'
+      + '  <div class="m-sub-actions" role="group" aria-label="子问题 ' + esc(sub.sub_id) + ' 判定">'
+      + '    <button type="button" class="m-judge pass' + (activePass ? ' active' : '') + '" data-action="set-sub" data-status="pass" aria-pressed="' + activePass + '">' + icon('check', 18) + '符合</button>'
+      + '    <button type="button" class="m-judge fail' + (activeFail ? ' active' : '') + '" data-action="set-sub" data-status="fail" aria-pressed="' + activeFail + '">' + icon('x', 18) + '不符合</button>'
+      + '    <button type="button" class="m-judge na' + (activeNa ? ' active' : '') + '" data-action="set-sub" data-status="na" aria-pressed="' + activeNa + '">不适用</button>'
+      + '  </div>';
+    if (activeFail) {
+      ncsForSub(item, sub).forEach(function (nc) { html += ncHtml(nc); });
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function renderItem(item) {
+    const st = itemStatus(item);
+    const label = statusLabel(st);
+    const open = !collapsed[item.item_no];
+    let chips = '';
+    if (Number(item.max_score) <= 10) {
+      chips = '<div class="m-score-chips" role="group" aria-label="检查项 ' + item.item_no + ' 大项分值，满分 ' + item.max_score + '">';
+      for (let n = 0; n <= Number(item.max_score); n += 1) {
+        const active = Number(item.score) === n;
+        chips += '<button type="button" data-action="set-score" data-score="' + n + '" class="' + (active ? 'active' : '') + '" aria-pressed="' + active + '" aria-label="' + n + ' 分">' + n + '</button>';
+      }
+      chips += '</div>';
+    } else {
+      chips = '<input class="m-input m-score-input" type="number" min="0" max="' + item.max_score + '" value="' + item.score + '" data-action="score-input" aria-label="检查项 ' + item.item_no + ' 大项分值，满分 ' + item.max_score + '">';
+    }
+    const summary = item.record_summary || '';
+    return ''
+      + '<article class="m-item is-' + st + (open ? ' open' : '') + '" data-item="' + item.item_no + '">'
+      + '  <div class="m-item-head" role="button" tabindex="0" data-action="toggle-item" aria-expanded="' + (open ? 'true' : 'false') + '" aria-label="检查项 ' + item.item_no + '，' + label + '，得分 ' + item.score + ' / ' + item.max_score + '，' + (open ? '点击收起' : '点击展开') + '">'
+      + '    <div class="m-item-no" aria-hidden="true">' + pad2(item.item_no) + '</div>'
+      + '    <div class="m-item-title"><div><h3>检查项 ' + item.item_no + '</h3><span class="m-status-tag is-' + st + '">' + label + '</span></div><p>' + item.sub_items.length + ' 个核查子问题</p></div>'
+      + '    <div class="m-item-score" aria-hidden="true"><span>得分</span><b>' + item.score + '</b><small>/ ' + item.max_score + '</small></div>'
+      + '    <span class="m-chev' + (open ? ' open' : '') + '" aria-hidden="true">⌄</span>'
+      + '  </div>'
+      + '  <div class="m-item-body"' + (open ? '' : ' hidden') + '>'
+      + '    <div class="m-score-row"><span class="m-score-label" aria-hidden="true">大项分值</span>' + chips + '<button type="button" class="m-allpass" data-action="all-pass">' + icon('check', 15) + '全选符合</button></div>'
+      + item.sub_items.map(function (sub) { return subHtml(item, sub); }).join('')
+      + (summary ? '<div class="m-item-summary"><span>记录汇总</span><p>' + esc(summary) + '</p></div>' : '')
+      + '  </div>'
+      + '</article>';
+  }
+
+  const collapsed = {};
+  items().forEach(function (it) { collapsed[it.item_no] = it.item_no !== items()[0].item_no; });
+
+  const itemList = $('itemList');
+  function renderAll() {
+    itemList.innerHTML = items().map(renderItem).join('');
+    updateStats();
+    updateToggleAll();
+    renderSigns();
+    renderPrev();
+    updateDirtyUi();
+  }
+  function replaceItem(no) {
+    const item = findItem(no);
+    const old = itemList.querySelector('[data-item="' + no + '"]');
+    if (!item || !old) { renderAll(); return; }
+    const holder = document.createElement('div');
+    holder.innerHTML = renderItem(item).trim();
+    old.replaceWith(holder.firstElementChild);
+    updateStats();
+    updateToggleAll();
+  }
+  function updateSummaryDom(itemNo) {
+    const item = findItem(itemNo);
+    if (!item) return;
+    const el = itemList.querySelector('[data-item="' + itemNo + '"] .m-item-summary p');
+    if (el) el.textContent = item.record_summary || '';
+  }
+
+  /* ---------------------------------------------------------------------- 渲染：上期遗留 NC 复查 */
+  function prevPhotosHtml(p, idx) {
+    const photos = p.onsite_review.photos || [];
+    if (!photos.length) return '';
+    return '<div class="m-photo-row">' + photos.map(function (ph, i) {
+      const src = photoSrc(ph);
+      if (!src) return '';
+      return '<div class="m-thumb">'
+        + '<img src="' + src + '" alt="复查照片 ' + (i + 1) + '" data-action="prev-preview" data-prev-index="' + idx + '" data-photo-index="' + i + '" role="button" tabindex="0" aria-label="预览照片 ' + (i + 1) + '">'
+        + '<button type="button" data-action="prev-remove-photo" data-prev-index="' + idx + '" data-photo-index="' + i + '" aria-label="移除照片 ' + (i + 1) + '">' + icon('x', 12) + '</button>'
+        + '</div>';
+    }).join('') + '</div>';
+  }
+  function renderPrev() {
+    const list = prevNcs();
+    if (!list.length) { $('prevCard').hidden = true; return; }
+    $('prevCard').hidden = false;
+    const done = list.filter(function (p) { return p.onsite_review && p.onsite_review.result && p.onsite_review.result !== 'pending'; }).length;
+    $('prevTitle').textContent = '上期未闭环问题复查（' + list.length + '条）';
+    $('prevSub').textContent = '已复查 ' + done + ' / ' + list.length + ' 条 · 点击逐条核对';
+    $('prevChev').classList.toggle('open', !!state.prevOpen);
+    $('prevToggle').setAttribute('aria-expanded', state.prevOpen ? 'true' : 'false');
+    $('prevList').hidden = !state.prevOpen;
+    $('prevList').innerHTML = list.map(function (p, idx) {
+      const on = p.onsite_review || {};
+      const result = on.result || 'pending';
+      const rect = p.rectification || {};
+      const photos = on.photos || [];
+      return ''
+        + '<article class="m-prev-item" data-prev-index="' + idx + '">'
+        + '  <div class="m-prev-top"><span class="m-nc-id">' + esc(p.nc_id) + '</span><span class="m-sev sev-' + severityClass(p.severity) + '">' + esc(p.severity || '一般') + '</span><span class="m-prev-dept">' + esc(p.resp_dept || '—') + ' / ' + esc(p.resp_person || '—') + '</span></div>'
+        + '  <p class="m-prev-desc">' + esc(p.description || '（未填写描述）') + '</p>'
+        + (rect.measures ? '<p class="m-prev-origin">上期整改：' + esc(rect.measures) + (rect.finish_date ? '（' + esc(rect.finish_date) + '）' : '') + '</p>' : '')
+        + (p.due_date ? '<p class="m-prev-origin">原整改期限：' + esc(p.due_date) + '</p>' : '')
+        + '  <div class="m-prev-actions" role="group" aria-label="' + esc(p.nc_id) + ' 本次现场复查结论">'
+        + '    <button type="button" class="m-choice green' + (result === 'closed' ? ' active' : '') + '" data-action="prev-result" data-result="closed" aria-pressed="' + (result === 'closed') + '"><span class="m-radio" aria-hidden="true"></span>已落实整改</button>'
+        + '    <button type="button" class="m-choice red' + (result === 'open' ? ' active' : '') + '" data-action="prev-result" data-result="open" aria-pressed="' + (result === 'open') + '"><span class="m-radio" aria-hidden="true"></span>仍未落实</button>'
+        + '  </div>'
+        + '  <input class="m-input m-prev-note" value="' + esc(on.note || '') + '" data-prev-note="' + idx + '" aria-label="' + esc(p.nc_id) + ' 复查说明（选填）" placeholder="复查说明（选填）">'
+        + prevPhotosHtml(p, idx)
+        + '  <label class="m-photo-btn" role="button" tabindex="0" aria-label="为 ' + esc(p.nc_id) + ' 拍照记录复查情况，当前 ' + photos.length + ' 张">'
+        + '    <input type="file" accept="image/*" capture="environment" multiple tabindex="-1" data-prev-photo="' + idx + '">' + icon('camera', 18) + '拍照记录（' + photos.length + ' 张）'
+        + '  </label>'
+        + '</article>';
+    }).join('');
+  }
+
+  /* ---------------------------------------------------------------------- 渲染：签字 */
+  const signGrid = $('signGrid');
+  function sigValue(role) { return meta().signatures[role] || ''; }
+  function renderSigns() {
+    signGrid.innerHTML = ROLES.map(function (r) {
+      const val = sigValue(r.key);
+      const signed = !!val;
+      let body = '';
+      if (isDataImage(val)) {
+        body = '<img src="' + val + '" alt="' + r.label + '的签名"><span class="m-sign-done">' + icon('check', 14) + r.label + ' · 已签</span>';
+      } else {
+        body = '<span class="m-sign-icon" aria-hidden="true">' + icon('pen', 22) + '</span><strong>' + r.label + '</strong><span class="m-sign-sub">' + (val ? '已填：' + esc(val) : '点击手写签名') + '</span>';
+      }
+      return ''
+        + '<div class="m-sign-slot' + (signed ? ' signed' : '') + '">'
+        + '  <button type="button" class="m-sign-main" data-role="' + r.key + '" aria-label="' + (signed ? r.label + ' 已签名，点击可重新手写' : r.label + '：点击手写签名') + '">' + body + '</button>'
+        + (signed ? '  <button type="button" class="m-sign-clear" data-clear-role="' + r.key + '" aria-label="清除' + r.label + '的签名">清除</button>' : '')
+        + '</div>';
+    }).join('');
+    const count = ROLES.filter(function (r) { return !!sigValue(r.key); }).length;
+    $('signedCount').textContent = count + '/4 已签';
+  }
+
+  /* ---------------------------------------------------------------------- 顶部统计 / 保存状态 */
+  function updateStats() {
+    const done = doneItems();
+    const total = totalScore();
+    const max = maxTotalScore();
+    const totalItems = items().length;
+    $('pillProgress').innerHTML = '<small>进度</small><b>' + done + '/' + totalItems + '</b>';
+    $('pillProgress').title = '已检检查项 ' + done + ' / ' + totalItems;
+    $('pillScore').innerHTML = '<small>得分</small><b>' + total + '</b><i>/' + max + '</i>';
+    $('pillScore').title = '当前得分 ' + total + ' / ' + max;
+    $('finDone').textContent = done + '/' + totalItems;
+    $('finScore').textContent = total + '/' + max;
+    $('finNc').textContent = String(ncs().length);
+  }
+  function updateToggleAll() {
+    const allCollapsed = items().length > 0 && items().every(function (it) { return !!collapsed[it.item_no]; });
+    $('btnToggleAll').textContent = allCollapsed ? '全部展开' : '全部收起';
+  }
+  /* ---------------------------------------------------------------------- 本机持久化
+     整份记录（含新增照片的 Base64）存入 IndexedDB：容量远大于 localStorage，可放几十张照片。
+     仅当 IndexedDB 不可用或写入失败时才退回 localStorage；两者都失败则如实标记“未保存”，
+     绝不继续显示“已存本机”。 */
+  let saveTimer = null;
+  let idbPromise = null;
+  let persistSeq = 0;
+  let persistFailed = false;
+  let persistWarned = false;
+  let userTouched = false;
+
+  function updateDirtyUi() {
+    $('dirtyBadge').hidden = !state.dirty && !persistFailed;
+    $('dirtyBadge').textContent = persistFailed ? '未保存' : '待导出';
+    if (persistFailed) {
+      $('bottomLabel').textContent = '未保存 · 请立即导出';
+      $('bottomStatus').title = '本机存储不可用或空间不足，修改没有写入本机';
+      $('finSaved').textContent = '未能保存到本机浏览器：请保持页面打开并立即导出回传文件，关闭页面后修改会丢失';
+      return;
+    }
+    $('bottomLabel').textContent = state.dirty ? '已存本机 · 待导出' : '已存本机';
+    $('bottomStatus').title = state.dirty ? '有未导出的修改' : '本机已保存';
+    $('finSaved').textContent = state.dirty ? '已自动保存在本机 · 待导出回传文件' : '已自动保存在本机浏览器';
+  }
+  function openIdb() {
+    if (idbPromise) return idbPromise;
+    idbPromise = new Promise(function (resolve) {
+      let settled = false;
+      const done = function (db) { if (!settled) { settled = true; resolve(db); } };
+      try {
+        if (!window.indexedDB) { done(null); return; }
+        const req = window.indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = function () {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+        };
+        req.onsuccess = function () { done(req.result); };
+        req.onerror = function () { done(null); };
+        req.onblocked = function () { done(null); };
+        setTimeout(function () { done(null); }, 2500);
+      } catch (e) { done(null); }
+    });
+    return idbPromise;
+  }
+  function idbRead() {
+    return openIdb().then(function (db) {
+      if (!db) return null;
+      return new Promise(function (resolve) {
+        try {
+          const req = db.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get(STORAGE_KEY);
+          req.onsuccess = function () { resolve(req.result || null); };
+          req.onerror = function () { resolve(null); };
+        } catch (e) { resolve(null); }
+      });
+    });
+  }
+  function idbWrite(payload) {
+    return openIdb().then(function (db) {
+      if (!db) return false;
+      return new Promise(function (resolve) {
+        try {
+          const tx = db.transaction(IDB_STORE, 'readwrite');
+          tx.objectStore(IDB_STORE).put(payload, STORAGE_KEY);
+          tx.oncomplete = function () { resolve(true); };
+          tx.onerror = function () { resolve(false); };
+          tx.onabort = function () { resolve(false); };
+        } catch (e) { resolve(false); }
+      });
+    });
+  }
+  function localWrite(payload) {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(payload)); return true; } catch (e) { return false; }
+  }
+  function localRead() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
+  }
+  function cleanupStaleCopies() {
+    // 同一记录以前导出（GENERATED_AT 不同）留下的旧副本不会再被读取，删除以免白占存储空间
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+        const key = localStorage.key(i);
+        if (key && key.indexOf(STORAGE_PREFIX) === 0 && key !== STORAGE_KEY) localStorage.removeItem(key);
+      }
+    } catch (e) { /* 存储不可用时忽略 */ }
+    openIdb().then(function (db) {
+      if (!db) return;
+      try {
+        const store = db.transaction(IDB_STORE, 'readwrite').objectStore(IDB_STORE);
+        const req = store.getAllKeys();
+        req.onsuccess = function () {
+          (req.result || []).forEach(function (key) {
+            if (typeof key === 'string' && key.indexOf(STORAGE_PREFIX) === 0 && key !== STORAGE_KEY) store.delete(key);
+          });
+        };
+      } catch (e) { /* 忽略 */ }
+    });
+  }
+  function applySaved(saved) {
+    if (!saved || !saved.record || !saved.record.meta || saved.record.meta.record_id !== RECORD_ID || !Array.isArray(saved.record.checklist_items)) return false;
+    state.record = ensureShape(saved.record);
+    state.dirty = !!saved.dirty;
+    return true;
+  }
+  function restoreSaved() {
+    cleanupStaleCopies();
+    idbRead().then(function (fromIdb) {
+      if (fromIdb) return { saved: fromIdb, migrated: false };
+      const legacy = localRead();  // 旧版把整份记录存在 localStorage：读出来迁入 IndexedDB
+      return { saved: legacy, migrated: !!legacy };
+    }).then(function (res) {
+      if (userTouched || !res || !applySaved(res.saved)) return;
+      renderAll();
+      if (res.migrated) {
+        persist();
+      } else {
+        try { localStorage.removeItem(STORAGE_KEY); } catch (e) { /* 忽略 */ }
+      }
+    }).catch(function () { /* 本机存储不可用时继续使用内嵌任务，内存中正常操作 */ });
+  }
+  function persist() {
+    const seq = ++persistSeq;
+    const payload = { version: 2, dirty: state.dirty, record: state.record };
+    idbWrite(payload).then(function (ok) {
+      return ok ? true : localWrite(payload);
+    }).then(function (ok) {
+      if (seq !== persistSeq) return;  // 已有更新的保存在进行，以最新一次结果为准
+      if (ok) {
+        persistFailed = false;
+        persistWarned = false;
+        try { localStorage.removeItem(STORAGE_KEY); } catch (e) { /* 忽略 */ }
+      } else {
+        persistFailed = true;
+        if (!persistWarned) {
+          persistWarned = true;
+          toast('本机浏览器存储不可用或空间不足，修改未能保存：请保持页面打开并立即导出回传文件，关闭页面后修改会丢失。', 'error', 6500);
+        }
+      }
+      updateDirtyUi();
+    }).catch(function () {
+      if (seq !== persistSeq) return;
+      persistFailed = true;
+      updateDirtyUi();
+    });
+  }
+  function touchAndSave(immediate) {
+    userTouched = true;
+    state.dirty = true;
+    $('dirtyBadge').hidden = false;
+    $('bottomLabel').textContent = '保存中…';
+    $('bottomStatus').title = '正在保存到本机';
+    if (saveTimer) clearTimeout(saveTimer);
+    const finish = function () { persist(); };
+    if (immediate) finish(); else saveTimer = setTimeout(finish, 360);
+  }
+
+  /* ---------------------------------------------------------------------- Toast */
+  const toastStack = $('toasts');
+  function toast(message, type, duration) {
+    const el = document.createElement('div');
+    el.className = 'm-toast toast-' + (type || 'info');
+    el.setAttribute('role', 'status');
+    el.innerHTML = '<span>' + esc(message) + '</span><button type="button" aria-label="关闭提示">' + icon('x', 14) + '</button>';
+    el.querySelector('button').addEventListener('click', function () { el.remove(); });
+    toastStack.appendChild(el);
+    setTimeout(function () { if (el.parentNode) el.remove(); }, duration || (type === 'error' ? 4200 : 2600));
+  }
+
+  /* ---------------------------------------------------------------------- 判定、评分与 NC 联动 */
+  function autoScore(item) {
+    const st = item.sub_items.map(function (s) { return s.status; });
+    const hasFail = st.indexOf('fail') >= 0;
+    const allAssessed = st.length > 0 && st.every(function (s) { return s === 'pass' || s === 'na' || s === 'fail'; });
+    if (hasFail) {
+      if (Number(item.score) === Number(item.max_score)) item.score = 0;
+    } else if (allAssessed && st.some(function (s) { return s === 'pass' || s === 'na'; })) {
+      if (Number(item.score) === 0) item.score = Number(item.max_score) || 0;
+    }
+  }
+  function ensureNc(item, sub) {
+    let nc = findNc(item.item_no, sub.sub_id);
+    if (nc) return nc;
+    nc = {
+      nc_id: nextNcId(),
+      linked_item_no: item.item_no,
+      linked_sub_id: sub.sub_id,
+      severity: '一般',
+      description: '',
+      photos_before: [],
+      ai_ocr_note: '',
+      ai_vision_note: '',
+      resp_dept: item.resp_dept || '',
+      resp_person: item.resp_person || '',
+      due_date: '',
+      rectification: { measures: '', finish_date: '', photos_after: [], resp_sign: '' },
+      review: { decision: 'pending', comment: '', close_date: '' }
+    };
+    ncs().push(nc);
+    return nc;
+  }
+  function syncSummary(item) {
+    if (!item) return;
+    const linked = ncsForItem(item.item_no);
+    if (!linked.length) { item.record_summary = ''; return; }
+    const parts = ['不符合：' + uniq(linked.map(function (n) { return n.linked_sub_id; })).join('、')];
+    const depts = uniq(linked.map(function (n) { return String(n.resp_dept || '').trim(); }));
+    if (depts.length) parts.push('责任部门：' + depts.join('、'));
+    const persons = uniq(linked.map(function (n) { return String(n.resp_person || '').trim(); }));
+    if (persons.length) parts.push('责任人：' + persons.join('、'));
+    const dues = uniq(linked.map(function (n) { return String(n.due_date || '').trim(); })).sort();
+    if (dues.length) parts.push('整改期限：' + dues[0]);
+    const photos = linked.reduce(function (sum, n) { return sum + ((n.photos_before && n.photos_before.length) || 0); }, 0);
+    if (photos) parts.push('现场照片 ' + photos + ' 张');
+    item.record_summary = parts.join('；');
+  }
+  function setSub(item, sub, target) {
+    if (sub.status === target) return;
+    const old = sub.status;
+    if (old === 'fail' && target !== 'fail') {
+      const nc = findNc(item.item_no, sub.sub_id);
+      if (nc) {
+        if (!isUntouchedNc(nc)) {
+          const label = { pass: '符合', na: '不适用', pending: '未检' }[target] || target;
+          if (!window.confirm('该不符合项已填写内容，改为“' + label + '”将删除此 NC 卡片及照片，是否继续？')) return;
+        }
+        state.record.nc_records = ncs().filter(function (n) { return n.nc_id !== nc.nc_id; });
+      }
+    }
+    sub.status = target;
+    if (target === 'fail') ensureNc(item, sub);
+    autoScore(item);
+    syncSummary(item);
+    touchAndSave(true);
+    replaceItem(item.item_no);
+  }
+  function allPass(item) {
+    const linked = ncsForItem(item.item_no);
+    if (linked.some(function (nc) { return !isUntouchedNc(nc); })) {
+      if (!window.confirm('“全选符合”将删除本项下已填写的不符合项及照片，是否继续？')) return;
+    }
+    state.record.nc_records = ncs().filter(function (n) { return Number(n.linked_item_no) !== Number(item.item_no); });
+    item.sub_items.forEach(function (s) { s.status = 'pass'; });
+    item.score = Number(item.max_score) || 0;
+    syncSummary(item);
+    touchAndSave(true);
+    replaceItem(item.item_no);
+    toast('检查项 ' + item.item_no + ' 已全选符合，得分 ' + item.score + ' 分', 'success', 2000);
+  }
+  function setScore(item, n) {
+    item.score = Number(n);
+    touchAndSave(true);
+    replaceItem(item.item_no);
+  }
+
+  /* ---------------------------------------------------------------------- 照片（压缩为内嵌 data URL） */
+  function compressImage(file) {
+    return new Promise(function (resolve, reject) {
+      if (file && file.type && file.type.indexOf('image/') !== 0) { reject(new Error('不是图片文件')); return; }
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = function () {
+        try {
+          const w = img.naturalWidth || img.width;
+          const h = img.naturalHeight || img.height;
+          const scale = Math.min(1, 1280 / Math.max(w, h));
+          const cw = Math.max(1, Math.round(w * scale));
+          const ch = Math.max(1, Math.round(h * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = cw;
+          canvas.height = ch;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, cw, ch);
+          ctx.drawImage(img, 0, 0, cw, ch);
+          URL.revokeObjectURL(url);
+          resolve(canvas.toDataURL('image/jpeg', 0.72));
+        } catch (err) { URL.revokeObjectURL(url); reject(err); }
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('图片解码失败')); };
+      img.src = url;
+    });
+  }
+  function newPhotoObject(ncId, kind) {
+    const stamp = Date.now().toString(36);
+    const rand = Math.random().toString(36).slice(2, 6);
+    const filename = safeFilename(RECORD_ID + '_' + ncId + '_' + kind + '_' + stamp + rand + '.jpg', 'photo.jpg');
+    return { id: uid('ph_'), filename: filename, mime: 'image/jpeg', path: 'images/' + filename, caption: '' };
+  }
+  async function handleNcPhotos(input) {
+    const ncId = input.getAttribute('data-nc-photo');
+    const nc = findNcById(ncId);
+    const files = Array.from(input.files || []);
+    input.value = '';
+    if (!nc || !files.length) return;
+    const remaining = Math.max(0, 12 - nc.photos_before.length);
+    if (remaining <= 0) { toast('每张 NC 最多保存 12 张照片，请先移除不需要的照片。', 'warn', 3200); return; }
+    const list = files.slice(0, remaining);
+    if (files.length > remaining) toast('每张 NC 最多 12 张，超出部分已忽略。', 'warn', 3200);
+    let added = 0;
+    let failed = 0;
+    for (let i = 0; i < list.length; i += 1) {
+      try {
+        const dataUrl = await compressImage(list[i]);
+        const photo = newPhotoObject(nc.nc_id, 'before');
+        photo.data = dataUrl;
+        nc.photos_before.push(photo);
+        added += 1;
+      } catch (err) { failed += 1; }
+    }
+    if (added) {
+      const item = findItem(nc.linked_item_no);
+      syncSummary(item);
+      touchAndSave(true);
+      replaceItem(nc.linked_item_no);
+      toast('已压缩并保存 ' + added + ' 张照片（最长边 ≤1280px）', 'success', 2400);
+    }
+    if (failed) toast(failed + ' 个文件无法识别为图片，已跳过。', 'warn', 3200);
+  }
+  async function handlePrevPhotos(input) {
+    const idx = Number(input.getAttribute('data-prev-photo'));
+    const p = prevNcs()[idx];
+    const files = Array.from(input.files || []);
+    input.value = '';
+    if (!p || !files.length) return;
+    if (!p.onsite_review) p.onsite_review = { result: 'pending', note: '', checked_at: '', photos: [] };
+    if (!Array.isArray(p.onsite_review.photos)) p.onsite_review.photos = [];
+    let added = 0;
+    let failed = 0;
+    for (let i = 0; i < files.length; i += 1) {
+      try {
+        const dataUrl = await compressImage(files[i]);
+        const photo = newPhotoObject(p.nc_id, 'prev');
+        photo.data = dataUrl;
+        p.onsite_review.photos.push(photo);
+        added += 1;
+      } catch (err) { failed += 1; }
+    }
+    if (added) {
+      touchAndSave(true);
+      renderPrev();
+      toast('已压缩并保存 ' + added + ' 张复查照片', 'success', 2400);
+    }
+    if (failed) toast(failed + ' 个文件无法识别为图片，已跳过。', 'warn', 3200);
+  }
+
+  /* ---------------------------------------------------------------------- 照片大图预览 */
+  const lightbox = $('lightbox');
+  function openLightbox(src, caption) {
+    if (!src) return;
+    $('lightboxImg').src = src;
+    $('lightboxCap').textContent = caption || '';
+    lightbox.hidden = false;
+    $('app').classList.add('has-overlay');
+    try { $('lightboxClose').focus({ preventScroll: true }); } catch (e) { $('lightboxClose').focus(); }
+  }
+  function closeLightbox() {
+    if (lightbox.hidden) return;
+    lightbox.hidden = true;
+    $('lightboxImg').removeAttribute('src');
+    refreshOverlayFlag();
+  }
+  function refreshOverlayFlag() {
+    const any = !lightbox.hidden || !sigOverlay.hidden || !finishOverlay.hidden;
+    $('app').classList.toggle('has-overlay', any);
+  }
+
+  /* ---------------------------------------------------------------------- 检查项列表事件（事件委托） */
+  itemList.addEventListener('click', function (e) {
+    const actionEl = e.target.closest('[data-action]');
+    if (!actionEl) return;
+    const action = actionEl.getAttribute('data-action');
+    const article = actionEl.closest('.m-item');
+    const item = article ? findItem(article.getAttribute('data-item')) : null;
+    if (action === 'toggle-item') {
+      if (!item) return;
+      collapsed[item.item_no] = !collapsed[item.item_no];
+      replaceItem(item.item_no);
+      return;
+    }
+    if (!item) return;
+    if (action === 'set-score') {
+      setScore(item, actionEl.getAttribute('data-score'));
+    } else if (action === 'all-pass') {
+      allPass(item);
+    } else if (action === 'set-sub') {
+      const subEl = actionEl.closest('.m-sub');
+      const sub = subEl && item.sub_items.find(function (s) { return s.sub_id === subEl.getAttribute('data-sub'); });
+      if (sub) setSub(item, sub, actionEl.getAttribute('data-status'));
+    } else if (action === 'set-sev') {
+      const nc = findNcById(actionEl.getAttribute('data-nc-id'));
+      if (!nc) return;
+      nc.severity = actionEl.getAttribute('data-sev');
+      touchAndSave(true);
+      replaceItem(nc.linked_item_no);
+    } else if (action === 'quick-due') {
+      const nc = findNcById(actionEl.getAttribute('data-nc-id'));
+      if (!nc) return;
+      nc.due_date = todayISO(Number(actionEl.getAttribute('data-days')) || 0);
+      syncSummary(item);
+      touchAndSave(true);
+      replaceItem(nc.linked_item_no);
+    } else if (action === 'preview-photo') {
+      const nc = findNcById(actionEl.getAttribute('data-nc-id'));
+      const idx = Number(actionEl.getAttribute('data-photo-index'));
+      if (nc && nc.photos_before[idx]) openLightbox(photoSrc(nc.photos_before[idx]), RECORD_ID + ' · ' + nc.nc_id + ' · 现场照片（整改前）');
+    } else if (action === 'remove-photo') {
+      const nc = findNcById(actionEl.getAttribute('data-nc-id'));
+      const idx = Number(actionEl.getAttribute('data-photo-index'));
+      if (!nc || !nc.photos_before[idx]) return;
+      nc.photos_before.splice(idx, 1);
+      syncSummary(item);
+      touchAndSave(true);
+      replaceItem(nc.linked_item_no);
+      toast('已移除照片', 'info', 1800);
+    }
+  });
+
+  itemList.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const head = e.target.closest('.m-item-head');
+    if (head && e.target === head) { e.preventDefault(); head.click(); return; }
+    const thumb = e.target.closest('[data-action="preview-photo"]');
+    if (thumb && e.target === thumb) { e.preventDefault(); thumb.click(); }
+  });
+
+  function onNcField(e) {
+    const t = e.target;
+    if (!t || !t.getAttribute) return;
+    const field = t.getAttribute('data-nc-field');
+    if (!field) return;
+    const nc = findNcById(t.getAttribute('data-nc-id'));
+    if (!nc) return;
+    nc[field] = t.value;
+    const item = findItem(nc.linked_item_no);
+    if (item) { syncSummary(item); updateSummaryDom(item.item_no); }
+    touchAndSave(false);
+  }
+  itemList.addEventListener('input', onNcField);
+  itemList.addEventListener('change', function (e) {
+    const t = e.target;
+    if (!t || !t.getAttribute) return;
+    if (t.hasAttribute('data-nc-photo')) { handleNcPhotos(t); return; }
+    if (t.getAttribute('data-action') === 'score-input') {
+      const holder = t.closest('.m-item');
+      const item = holder && findItem(holder.getAttribute('data-item'));
+      if (!item) return;
+      const val = Math.round(Number(t.value) || 0);
+      item.score = Math.max(0, Math.min(Number(item.max_score) || 0, val));
+      t.value = item.score;
+      touchAndSave(true);
+      replaceItem(item.item_no);  // 同时刷新该检查项卡片标题里的得分与顶部统计
+    }
+  });
+
+  $('btnToggleAll').addEventListener('click', function () {
+    const allCollapsed = items().every(function (it) { return !!collapsed[it.item_no]; });
+    const target = !allCollapsed;
+    items().forEach(function (it) { collapsed[it.item_no] = target; });
+    renderAll();
+  });
+
+  /* ---------------------------------------------------------------------- 上期遗留复查事件 */
+  const prevCard = $('prevCard');
+  prevCard.addEventListener('click', function (e) {
+    const toggle = e.target.closest('#prevToggle');
+    if (toggle) { state.prevOpen = !state.prevOpen; renderPrev(); return; }
+    const actionEl = e.target.closest('[data-action]');
+    if (!actionEl) return;
+    const action = actionEl.getAttribute('data-action');
+    if (action === 'prev-result') {
+      const idx = Number(actionEl.closest('.m-prev-item').getAttribute('data-prev-index'));
+      const p = prevNcs()[idx];
+      if (!p) return;
+      if (!p.onsite_review) p.onsite_review = { result: 'pending', note: '', checked_at: '', photos: [] };
+      p.onsite_review.result = actionEl.getAttribute('data-result');
+      p.onsite_review.checked_at = todayISO();
+      touchAndSave(true);
+      renderPrev();
+    } else if (action === 'prev-preview') {
+      const idx = Number(actionEl.getAttribute('data-prev-index'));
+      const pi = Number(actionEl.getAttribute('data-photo-index'));
+      const p = prevNcs()[idx];
+      if (p && p.onsite_review.photos[pi]) openLightbox(photoSrc(p.onsite_review.photos[pi]), RECORD_ID + ' · ' + p.nc_id + ' · 复查照片');
+    } else if (action === 'prev-remove-photo') {
+      const idx = Number(actionEl.getAttribute('data-prev-index'));
+      const pi = Number(actionEl.getAttribute('data-photo-index'));
+      const p = prevNcs()[idx];
+      if (!p || !p.onsite_review.photos[pi]) return;
+      p.onsite_review.photos.splice(pi, 1);
+      touchAndSave(true);
+      renderPrev();
+      toast('已移除复查照片', 'info', 1800);
+    }
+  });
+  prevCard.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const thumb = e.target.closest('[data-action="prev-preview"]');
+    if (thumb && e.target === thumb) { e.preventDefault(); thumb.click(); }
+  });
+  prevCard.addEventListener('input', function (e) {
+    const t = e.target;
+    if (!t || !t.getAttribute) return;
+    const idxAttr = t.getAttribute('data-prev-note');
+    if (idxAttr == null) return;
+    const p = prevNcs()[Number(idxAttr)];
+    if (!p || !p.onsite_review) return;
+    p.onsite_review.note = t.value;
+    touchAndSave(false);
+  });
+  prevCard.addEventListener('change', function (e) {
+    const t = e.target;
+    if (t && t.getAttribute && t.hasAttribute('data-prev-photo')) handlePrevPhotos(t);
+  });
+
+  /* ---------------------------------------------------------------------- 签字：手写板 */
+  const sigOverlay = $('sigOverlay');
+  const sigCanvas = $('sigCanvas');
+  const sigApplyBtn = $('sigApply');
+  let sigRole = '';
+  let sigCtx = null;
+  let sigDrawing = false;
+  let sigHasStroke = false;
+  let sigLast = null;
+  let sigInitial = '';
+
+  function openSig(role) {
+    const r = ROLES.find(function (x) { return x.key === role; });
+    if (!r) return;
+    sigRole = role;
+    const existing = sigValue(role);
+    sigInitial = isDataImage(existing) ? existing : '';
+    $('sigTitle').textContent = r.label + ' · 手写签名';
+    sigOverlay.hidden = false;
+    $('app').classList.add('has-overlay');
+    requestAnimationFrame(initSigCanvas);
+  }
+  function closeSig() {
+    sigOverlay.hidden = true;
+    sigDrawing = false;
+    sigCtx = null;
+    refreshOverlayFlag();
+  }
+  function initSigCanvas() {
+    const rect = sigCanvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    sigCanvas.width = Math.max(1, Math.round(rect.width * dpr));
+    sigCanvas.height = Math.max(1, Math.round(rect.height * dpr));
+    sigCtx = sigCanvas.getContext('2d');
+    sigCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    sigCtx.lineWidth = 3.4;
+    sigCtx.lineCap = 'round';
+    sigCtx.lineJoin = 'round';
+    sigCtx.strokeStyle = '#1b1b1b';
+    sigHasStroke = false;
+    sigDrawing = false;
+    sigLast = null;
+    sigApplyBtn.disabled = true;
+    if (sigInitial) {
+      const img = new Image();
+      img.onload = function () {
+        if (!sigCtx || sigOverlay.hidden) return;
+        const w = rect.width;
+        const h = rect.height;
+        const scale = Math.min(w / img.width, h / img.height);
+        const dw = img.width * scale;
+        const dh = img.height * scale;
+        sigCtx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
+        sigApplyBtn.disabled = false;
+      };
+      img.src = sigInitial;
+    }
+  }
+  function sigPos(e) {
+    const rect = sigCanvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+  sigCanvas.addEventListener('pointerdown', function (e) {
+    if (!sigCtx) return;
+    e.preventDefault();
+    sigDrawing = true;
+    sigHasStroke = true;
+    sigApplyBtn.disabled = false;
+    const p = sigPos(e);
+    sigCtx.beginPath();
+    sigCtx.moveTo(p.x, p.y);
+    sigCtx.lineTo(p.x + 0.01, p.y + 0.01);
+    sigCtx.stroke();
+    sigLast = p;
+    try { sigCanvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  });
+  sigCanvas.addEventListener('pointermove', function (e) {
+    if (!sigDrawing || !sigCtx) return;
+    e.preventDefault();
+    const p = sigPos(e);
+    if (sigLast) {
+      sigCtx.beginPath();
+      sigCtx.moveTo(sigLast.x, sigLast.y);
+      sigCtx.quadraticCurveTo(sigLast.x, sigLast.y, (sigLast.x + p.x) / 2, (sigLast.y + p.y) / 2);
+      sigCtx.lineTo(p.x, p.y);
+      sigCtx.stroke();
+    }
+    sigLast = p;
+  });
+  function sigEnd(e) {
+    sigDrawing = false;
+    sigLast = null;
+    if (e && e.pointerId != null) { try { sigCanvas.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ } }
+  }
+  sigCanvas.addEventListener('pointerup', sigEnd);
+  sigCanvas.addEventListener('pointercancel', sigEnd);
+  sigCanvas.addEventListener('pointerleave', sigEnd);
+  $('sigClearBtn').addEventListener('click', function () {
+    if (!sigCtx) return;
+    sigCtx.save();
+    sigCtx.setTransform(1, 0, 0, 1, 0, 0);
+    sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+    sigCtx.restore();
+    sigHasStroke = false;
+    sigInitial = '';
+    sigDrawing = false;
+    sigLast = null;
+    sigApplyBtn.disabled = true;
+  });
+  $('sigCancel').addEventListener('click', closeSig);
+  function trimmedSignatureDataUrl() {
+    const w = sigCanvas.width;
+    const h = sigCanvas.height;
+    let data;
+    try { data = sigCtx.getImageData(0, 0, w, h).data; } catch (err) { return sigCanvas.toDataURL('image/png'); }
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        if (data[(y * w + x) * 4 + 3] > 8) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < minX || maxY < minY) return sigCanvas.toDataURL('image/png');
+    const pad = Math.round(16 * (window.devicePixelRatio || 1));
+    minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad);
+    maxX = Math.min(w - 1, maxX + pad); maxY = Math.min(h - 1, maxY + pad);
+    const cw = maxX - minX + 1;
+    const ch = maxY - minY + 1;
+    const tmp = document.createElement('canvas');
+    tmp.width = cw;
+    tmp.height = ch;
+    tmp.getContext('2d').drawImage(sigCanvas, minX, minY, cw, ch, 0, 0, cw, ch);
+    return tmp.toDataURL('image/png');
+  }
+  sigApplyBtn.addEventListener('click', function () {
+    if (!sigCtx || (!sigHasStroke && !sigInitial)) return;
+    // 没有重新落笔时保留原签名图（不重新编码），回传合并时才能识别出“未重签”而不覆盖 PC 新签名
+    const dataUrl = sigHasStroke ? trimmedSignatureDataUrl() : sigInitial;
+    const r = ROLES.find(function (x) { return x.key === sigRole; });
+    meta().signatures[sigRole] = dataUrl;
+    delete meta().signature_images;
+    closeSig();
+    touchAndSave(true);
+    renderSigns();
+    toast((r ? r.label : '') + '签名已保存到本机', 'success', 2200);
+  });
+
+  signGrid.addEventListener('click', function (e) {
+    const clearBtn = e.target.closest('[data-clear-role]');
+    if (clearBtn) {
+      e.stopPropagation();
+      const role = clearBtn.getAttribute('data-clear-role');
+      const r = ROLES.find(function (x) { return x.key === role; });
+      if (!window.confirm('确定清除“' + (r ? r.label : '') + '”的签名吗？')) return;
+      delete meta().signatures[role];
+      delete meta().signature_images;
+      touchAndSave(true);
+      renderSigns();
+      toast('已清除签名', 'info', 1800);
+      return;
+    }
+    const main = e.target.closest('.m-sign-main');
+    if (main) openSig(main.getAttribute('data-role'));
+  });
+
+  /* ---------------------------------------------------------------------- 导出回传文件 */
+  function cleanPhotoForExport(photo) {
+    const out = Object.assign({}, photo);
+    delete out.preview;
+    if (out.data) {
+      out.path = 'images/' + (out.filename || (out.id + '.jpg'));
+      out.mime = out.mime || 'image/jpeg';
+    } else {
+      delete out.data;
+    }
+    return out;
+  }
+  function buildReturnRecord() {
+    const out = clone(state.record);
+    out.meta = out.meta || {};
+    out.meta.updated_at = new Date().toISOString();
+    out.meta.signatures = Object.assign({}, out.meta.signatures || {});
+    delete out.meta.signature_images;
+    (out.nc_records || []).forEach(function (nc) {
+      nc.photos_before = (nc.photos_before || []).map(cleanPhotoForExport);
+      if (nc.rectification && Array.isArray(nc.rectification.photos_after)) nc.rectification.photos_after = nc.rectification.photos_after.map(cleanPhotoForExport);
+    });
+    (out.prev_unclosed_ncs || []).forEach(function (p) {
+      if (p.onsite_review && Array.isArray(p.onsite_review.photos)) p.onsite_review.photos = p.onsite_review.photos.map(cleanPhotoForExport);
+    });
+    return out;
+  }
+  function newPhotoCount(rec) {
+    let n = 0;
+    (rec.nc_records || []).forEach(function (nc) { (nc.photos_before || []).forEach(function (p) { if (p && p.data) n += 1; }); });
+    (rec.prev_unclosed_ncs || []).forEach(function (p) { if (p.onsite_review) (p.onsite_review.photos || []).forEach(function (ph) { if (ph && ph.data) n += 1; }); });
+    return n;
+  }
+  function returnFilename() { return RECORD_ID + '_offline_return.json'; }
+  function triggerDownload(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { try { document.body.removeChild(a); } catch (e) { /* ignore */ } URL.revokeObjectURL(url); }, 1800);
+  }
+  let lastReturnBlob = null;
+  function showFinishMsg(ok, text) {
+    const box = $('finishMsg');
+    box.className = 'm-result ' + (ok ? 'ok' : 'err');
+    box.innerHTML = icon(ok ? 'check' : 'alert', 18) + '<span>' + esc(text) + '</span>';
+    box.hidden = false;
+  }
+  function downloadReturn() {
+    try {
+      const record = buildReturnRecord();
+      const added = newPhotoCount(record);
+      const blob = new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' });
+      lastReturnBlob = blob;
+      triggerDownload(blob, returnFilename());
+      const text = '已生成回传文件 ' + returnFilename() + (added ? '（含 ' + added + ' 张新增照片）' : '') + '，请通过微信发回审核员，在 PC 工作台点击“导入手机数据包”选择该文件即可合并。';
+      showFinishMsg(true, text);
+      toast('回传文件已生成，请通过微信发回审核员。', 'success', 3400);
+    } catch (e) {
+      showFinishMsg(false, '导出失败：' + (e.message || '未知错误'));
+      toast('导出失败：' + (e.message || '未知错误'), 'error', 4200);
+    }
+  }
+  function canShareFiles() {
+    try {
+      if (!navigator.canShare || typeof File !== 'function') return false;
+      const probe = new File(['{}'], 'probe.json', { type: 'application/json' });
+      return !!navigator.canShare({ files: [probe] });
+    } catch (e) { return false; }
+  }
+  async function shareReturn() {
+    try {
+      if (!lastReturnBlob) lastReturnBlob = new Blob([JSON.stringify(buildReturnRecord(), null, 2)], { type: 'application/json' });
+      const file = new File([lastReturnBlob], returnFilename(), { type: 'application/json' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: returnFilename(), text: 'SiteAudit 离线检查回传文件' });
+        showFinishMsg(true, '回传文件已发起分享，请选择微信发送给审核员。');
+      } else {
+        triggerDownload(lastReturnBlob, returnFilename());
+        showFinishMsg(true, '当前浏览器不支持直接分享，已改为下载回传文件 ' + returnFilename() + '，请从下载列表通过微信发送。');
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      showFinishMsg(false, '分享失败：' + (e.message || '未知错误') + '。请点击“导出回传文件”后从下载列表发送。');
+      toast('分享失败，请改用导出回传文件。', 'error', 3200);
+    }
+  }
+
+  /* ---------------------------------------------------------------------- 完成 / 导出弹层与顶部导出 */
+  const finishOverlay = $('finishOverlay');
+  function openFinish() {
+    updateStats();
+    updateDirtyUi();
+    $('finishMsg').hidden = true;
+    if (canShareFiles()) $('btnShareReturn').hidden = false;
+    finishOverlay.hidden = false;
+    $('app').classList.add('has-overlay');
+  }
+  function closeFinish() { finishOverlay.hidden = true; refreshOverlayFlag(); }
+  $('btnFinish').addEventListener('click', openFinish);
+  $('finishBack').addEventListener('click', closeFinish);
+  $('btnExportReturn').addEventListener('click', downloadReturn);
+  $('btnShareReturn').addEventListener('click', shareReturn);
+  $('btnTopExport').addEventListener('click', downloadReturn);
+  $('tipClose').addEventListener('click', function () { $('offlineTip').hidden = true; });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    if (!lightbox.hidden) { closeLightbox(); return; }
+    if (!sigOverlay.hidden) { closeSig(); return; }
+    if (!finishOverlay.hidden) closeFinish();
+  });
+  lightbox.addEventListener('click', function (e) { if (e.target === lightbox) closeLightbox(); });
+  $('lightboxClose').addEventListener('click', closeLightbox);
+
+  /* ---------------------------------------------------------------------- 静态文案 / 图标注入与首次渲染 */
+  $('topRid').textContent = RECORD_ID;
+  document.title = RECORD_ID + ' · 离线检查任务';
+  $('taskTitle').textContent = documentTitle();
+  $('taskTitle').title = documentTitle();
+  $('metaDate').textContent = meta().check_date || '未填日期';
+  $('metaAudited').textContent = '受检：' + (meta().title_prefix || meta().template_name || '工序 / 部门');
+  $('finRid').textContent = RECORD_ID;
+  $('finTitle').textContent = documentTitle();
+  const subCount = items().reduce(function (sum, it) { return sum + it.sub_items.length; }, 0);
+  $('listSub').textContent = items().length + ' 项 · ' + subCount + ' 个核查点';
+  $('icoTopExport').innerHTML = icon('download', 15);
+  $('icoTip').innerHTML = icon('info', 14);
+  $('icoTipClose').innerHTML = icon('x', 12);
+  $('icoCal').innerHTML = icon('calendar', 12);
+  $('icoUser').innerHTML = icon('user', 12);
+  $('icoPrev').innerHTML = icon('refresh', 20);
+  $('icoEnd').innerHTML = icon('info', 15);
+  $('icoFinish').innerHTML = icon('download', 15);
+  $('icoSaved').innerHTML = icon('check', 16);
+  $('icoExport').innerHTML = icon('download', 20);
+  $('icoShare').innerHTML = icon('share', 18);
+  $('icoRefresh').innerHTML = icon('refresh', 19);
+  $('icoCheck').innerHTML = icon('check', 20);
+  $('lightboxClose').innerHTML = icon('x', 22);
+  renderAll();
+  restoreSaved();
+})();
+</script>
+</body>
+</html>

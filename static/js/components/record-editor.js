@@ -25,6 +25,15 @@
         uploading: { ncId: '', kind: '', itemNo: null },
         lightbox: null,
         mobileModal: false,
+        mobileTab: 'lan',              // 'lan' 同一局域网扫码 | 'offline' 离线任务文件（微信分享）
+        offlineBusy: false,
+        wifiInfo: null,
+        wifiInfoBusy: false,
+        wifiSsid: '',
+        wifiPassword: '',
+        wifiSecurity: 'WPA',
+        wifiQrText: '',
+        wifiQrError: '',
         mobileLink: null,
         mobileLinkBusy: false,
         mobileChoiceKey: '',
@@ -92,6 +101,21 @@
       aiModes() { return SA.AI_MODES || []; },
       reviewAllClosed() { return this.ncs.length > 0 && this.openNcCount === 0; },
       mobileChoices() { return (this.mobileLink && this.mobileLink.choices) || []; },
+      offlineSubCount() {
+        return (this.items || []).reduce((sum, it) => sum + ((it.sub_items || []).length), 0);
+      },
+      offlinePhotoCount() {
+        if (!this.record) return 0;
+        let n = 0;
+        (this.ncs || []).forEach((nc) => { n += ((nc.photos_before || []).length); });
+        (this.prevNcs || []).forEach((p) => { n += (((p.onsite_review || {}).photos || []).length); });
+        return n;
+      },
+      offlineSignatureImageCount() {
+        if (!this.record || !this.record.meta) return 0;
+        const imgs = this.record.meta.signature_images || {};
+        return Object.keys(imgs).filter((k) => typeof imgs[k] === 'string' && imgs[k]).length;
+      },
       activeMobileChoice() {
         const list = this.mobileChoices;
         if (!list.length) return null;
@@ -169,6 +193,8 @@
           this.lightbox = null;
           this.stopMobileWatch();
           this.mobileModal = false;
+          this.mobileTab = 'lan';
+          this.offlineBusy = false;
           this.mobileLink = null;
           this.mobileLinkBusy = false;
           this.mobileChoiceKey = '';
@@ -905,6 +931,12 @@
         this.mobileLinkBusy = true;
         this.mobileLink = null;
         this.mobileModal = true;
+        this.mobileTab = 'lan';
+        this.offlineBusy = false;
+        this.wifiPassword = '';
+        this.wifiQrText = '';
+        this.wifiQrError = '';
+        this.loadWifiInfo();
         this.mobileMode = 'auto';
         this.mobileRefreshing = false;
         this.mobileLastAt = '';
@@ -1145,6 +1177,61 @@
           this.mobileRefreshing = false;
         }
       },
+      async loadWifiInfo() {
+        if (this.wifiInfoBusy || typeof SA.API.getWifiInfo !== 'function') return;
+        this.wifiInfoBusy = true;
+        try {
+          const info = await SA.API.getWifiInfo();
+          this.wifiInfo = info || null;
+          if (info && info.ssid && !this.wifiSsid) this.wifiSsid = info.ssid;
+        } catch (e) {
+          this.wifiInfo = null;
+        } finally {
+          this.wifiInfoBusy = false;
+        }
+      },
+      buildWifiQr() {
+        const ssid = String(this.wifiSsid || '').trim();
+        const security = this.wifiSecurity === 'WEP' || this.wifiSecurity === 'nopass' ? this.wifiSecurity : 'WPA';
+        if (!ssid) {
+          this.wifiQrError = '请输入 Wi-Fi 名称（SSID），或先在电脑上连接该 Wi-Fi。';
+          this.wifiQrText = '';
+          return;
+        }
+        if (security !== 'nopass' && !this.wifiPassword) {
+          this.wifiQrError = '请输入 Wi-Fi 密码；开放热点请把加密方式改为“无密码”。';
+          this.wifiQrText = '';
+          return;
+        }
+        const escWifi = (v) => String(v == null ? '' : v).replace(/([\\;,":])/g, '\\$1');
+        const payload = security === 'nopass'
+          ? `WIFI:T:nopass;S:${escWifi(ssid)};;`
+          : `WIFI:T:${security};S:${escWifi(ssid)};P:${escWifi(this.wifiPassword)};H:false;;`;
+        this.wifiQrError = '';
+        this.wifiQrText = payload;
+        this.$nextTick(() => this.renderWifiQr(payload));
+      },
+      renderWifiQr(text) {
+        const box = this.$refs.wifiQrBox;
+        if (!box) return;
+        box.innerHTML = '';
+        if (typeof window.QRCode !== 'function') {
+          box.textContent = '二维码库未加载';
+          return;
+        }
+        try {
+          new window.QRCode(box, {
+            text: text,
+            width: 156,
+            height: 156,
+            colorDark: '#1b1b1b',
+            colorLight: '#ffffff',
+            correctLevel: window.QRCode.CorrectLevel ? window.QRCode.CorrectLevel.M : 1,
+          });
+        } catch (e) {
+          box.textContent = 'Wi-Fi 二维码生成失败';
+        }
+      },
       renderMobileQr(text) {
         const box = this.$refs.qrBox;
         if (!box) return;
@@ -1166,9 +1253,49 @@
           box.textContent = '二维码生成失败，请复制链接';
         }
       },
+      switchMobileTab(tab) {
+        if (tab === this.mobileTab) return;
+        this.mobileTab = tab === 'offline' ? 'offline' : 'lan';
+        if (this.mobileTab === 'offline') {
+          this.stopMobileWatch();
+        } else if (this.mobileModal && this.mobileLink) {
+          this.startMobileWatch();
+          this.$nextTick(() => { if (this.mobileModal && this.mobileTab === 'lan') this.renderMobileQr(this.activeMobileUrl || this.mobileLink.url); });
+        }
+      },
+      async downloadOfflineTask() {
+        if (this.offlineBusy) return;
+        if (typeof SA.API.downloadOfflineTask !== 'function') {
+          this.$root.toast('页面脚本版本过旧（api.js 仍是旧缓存）：请按 Ctrl+F5 强制刷新页面；如仍失败，请关闭并重新运行 start.bat 后重试。', 'error', 7000);
+          return;
+        }
+        if (this.dirty) {
+          const ok = await this.save(true);
+          if (!ok) return;
+        }
+        this.offlineBusy = true;
+        try {
+          const res = await SA.API.downloadOfflineTask(this.recordId);
+          SA.triggerDownload(res.blob, res.filename);
+          this.$root.toast(`离线检查任务已生成：${res.filename}。可直接通过微信发送给不在电脑身边的检查员，对方完成后把回传文件发回，在工作台“导入手机数据包”合并。`, 'success', 5600);
+        } catch (e) {
+          const raw = (e && e.message) ? e.message : '未知错误';
+          const hint = /404|not found/i.test(raw)
+            ? '当前运行的服务尚未加载离线任务接口，请关闭并重新运行 start.bat，再按 Ctrl+F5 强制刷新后重试。'
+            : raw;
+          this.$root.toast('生成离线任务失败：' + hint, 'error', 6500);
+        } finally {
+          this.offlineBusy = false;
+        }
+      },
       closeMobileModal() {
         this.stopMobileWatch();
         this.mobileModal = false;
+        this.mobileTab = 'lan';
+        this.offlineBusy = false;
+        this.wifiPassword = '';
+        this.wifiQrText = '';
+        this.wifiQrError = '';
         this.mobileLink = null;
         this.mobileChoiceKey = '';
         this.mobileMode = 'auto';
@@ -1565,23 +1692,37 @@
           <div class="lightbox-cap">{{ lightbox.filename }}</div>
         </div>
 
-        <!-- 扫码用手机现场检查：局域网地址 + 本地 qrcode.min.js 生成二维码 -->
+        <!-- 用手机现场检查：① 同一局域网扫码连网 ② 离线任务文件（微信分享给远程检查员） -->
         <div v-if="mobileModal" class="modal-backdrop qr-backdrop" @mousedown.self="closeMobileModal">
-          <div class="modal qr-modal" role="dialog" aria-modal="true" aria-label="扫码用手机现场检查" v-dialog="closeMobileModal">
+          <div class="modal qr-modal" role="dialog" aria-modal="true" aria-label="用手机现场检查" v-dialog="closeMobileModal">
             <div class="modal-head">
-              <div><div class="eyebrow">MOBILE OFFLINE PWA</div><h2>扫码用手机现场检查</h2></div>
-              <button type="button" class="icon-btn" title="关闭" aria-label="关闭手机扫码弹窗" @click="closeMobileModal"><sa-icon name="x"/></button>
+              <div><div class="eyebrow">MOBILE INSPECTION · 手机现场检查</div><h2>用手机现场检查</h2></div>
+              <button type="button" class="icon-btn" title="关闭" aria-label="关闭手机检查弹窗" @click="closeMobileModal"><sa-icon name="x"/></button>
             </div>
             <div class="modal-body qr-body">
+              <div class="editor-mode-tabs qr-mode-tabs" role="tablist" aria-label="选择任务分发方式">
+                <button type="button" class="editor-mode-tab" :class="{ active: mobileTab === 'lan' }" role="tab" :aria-selected="mobileTab === 'lan' ? 'true' : 'false'" @click="switchMobileTab('lan')"><sa-icon name="smartphone" :size="15"/>扫码连网</button>
+                <button type="button" class="editor-mode-tab" :class="{ active: mobileTab === 'offline' }" role="tab" :aria-selected="mobileTab === 'offline' ? 'true' : 'false'" @click="switchMobileTab('offline')"><sa-icon name="download" :size="15"/>离线任务文件</button>
+              </div>
+              <template v-if="mobileTab === 'lan'">
               <div v-if="mobileLinkBusy" class="qr-loading">
                 <span class="spinner big"></span><p>正在获取本机局域网地址并生成二维码…</p>
               </div>
               <template v-else-if="mobileLink">
+                <div v-if="mobileLink.loopback_only" class="qr-blocked" role="alert">
+                  <div class="qr-blocked-icon"><sa-icon name="alert-triangle" :size="24"/></div>
+                  <div class="qr-blocked-copy">
+                    <strong>当前服务只监听本机 127.0.0.1，手机无法连接</strong>
+                    <p>请关闭当前启动窗口，双击项目目录下的 <code>start.bat</code> 重新启动（自动监听 0.0.0.0:8000 并开启 HTTPS:8443），刷新本页后即可扫码。</p>
+                    <p class="qr-blocked-alt">暂时不方便重启？切换到 <button type="button" class="text-btn accent" @click="switchMobileTab('offline')">离线任务文件</button> 可直接通过微信发给检查员。</p>
+                  </div>
+                </div>
+                <template v-else>
                 <div class="qr-net-card" :class="{ manual: mobileMode === 'manual' }">
                   <div class="qr-net-head">
                     <div class="qr-net-status">
                       <span class="qr-net-dot" :class="{ manual: mobileMode === 'manual', error: !!mobilePollError }"></span>
-                      <strong>{{ mobileMode === 'manual' ? '手动指定地址生效中' : '自动检测当前网络' }}</strong>
+                      <strong>{{ mobileMode === 'manual' ? '手动指定地址' : '当前网络' }}</strong>
                       <span class="qr-net-cur" v-if="activeMobileChoice"><code>{{ activeMobileChoice.ip }}</code> · {{ String(activeMobileChoice.scheme || '').toUpperCase() }} :{{ activeMobileChoice.port }}</span>
                       <span class="qr-net-refreshing" v-if="mobileRefreshing">检测中…</span>
                     </div>
@@ -1591,30 +1732,8 @@
                     </div>
                   </div>
                   <p class="qr-poll-error" v-if="mobilePollError"><sa-icon name="alert-triangle" :size="14"/><span>{{ mobilePollError }}</span></p>
-                  <div class="qr-switch-line" v-if="mobileChoices.length && mobileMode !== 'manual'">
-                    <label class="field-label" for="mobileChoice">切换检测到的网络地址</label>
-                    <select id="mobileChoice" class="input qr-choice-select" :value="mobileChoiceKey" @change="applyMobileChoice">
-                      <option v-for="c in mobileChoices" :key="c.key" :value="c.key">{{ c.label }}</option>
-                    </select>
-                  </div>
-                  <p class="qr-switch-hint" v-if="mobileMode !== 'manual'">每 3 秒自动检测当前网络环境：更换 Wi-Fi / 开热点导致 IP 变化后，链接与二维码会自动更新，无需重启。默认选中实时探测到的最优活跃局域网 / 热点地址；带“虚拟网卡”标记的地址通常无法被手机访问。</p>
-                  <p class="qr-switch-hint" v-else>自动检测已暂停。可重新填写下方地址生成二维码，或点击“恢复自动检测”切回实时探测结果。</p>
-                  <div class="qr-manual-toggle">
-                    <button type="button" class="text-btn" @click="toggleMobileManual">{{ mobileManualOpen ? '收起手动创建' : '手动创建链接 / 指定 IP' }}</button>
-                    <button type="button" class="text-btn accent" v-if="mobileMode === 'manual'" :disabled="mobileRefreshing" @click="restoreAutoMobile">恢复自动检测</button>
-                  </div>
-                  <div class="qr-manual-panel" v-if="mobileManualOpen">
-                    <div class="qr-manual-fields">
-                      <label class="qr-manual-field grow"><span>电脑 IP / 主机名</span><input class="input" v-model.trim="mobileManualHost" placeholder="如 192.168.1.100 或 my-pc" autocomplete="off" spellcheck="false" @keyup.enter="applyManualMobile"></label>
-                      <label class="qr-manual-field scheme"><span>协议</span><select class="input" v-model="mobileManualScheme" @change="onManualSchemeChange"><option value="https" :disabled="mobileLink && !mobileLink.https_enabled">HTTPS</option><option value="http">HTTP</option></select></label>
-                      <label class="qr-manual-field port"><span>端口</span><input class="input" type="number" min="1" max="65535" v-model="mobileManualPort" @keyup.enter="applyManualMobile"></label>
-                      <button type="button" class="btn small primary qr-manual-go" :disabled="mobileManualBusy" @click="applyManualMobile"><sa-icon :name="mobileManualBusy ? 'refresh' : 'link'" :size="14" :class="{ spin: mobileManualBusy }"/>{{ mobileManualBusy ? '生成中…' : '生成二维码' }}</button>
-                    </div>
-                    <p class="qr-manual-err" v-if="mobileManualError"><sa-icon name="alert-circle" :size="14"/><span>{{ mobileManualError }}</span></p>
-                    <p class="qr-manual-tip">也可以直接粘贴完整地址（如 <code>http://192.168.1.100:8000/mobile/</code>），系统会按填写的地址、协议与端口实时生成链接二维码；手动地址仅本次生效，不会写死保存。</p>
-                  </div>
-                  <div class="qr-notice" v-if="mobileNotice" role="status"><sa-icon name="info" :size="14"/><span>{{ mobileNotice }}</span><button type="button" class="qr-notice-x" title="知道了" aria-label="关闭提示" @click="mobileNotice = ''">×</button></div>
                 </div>
+
                 <div class="qr-layout">
                   <div class="qr-box">
                     <div ref="qrBox" class="qr-canvas" role="img" :aria-label="'手机扫码打开检查任务 ' + mobileLink.record_id + ' 的二维码'"></div>
@@ -1623,32 +1742,106 @@
                   </div>
                   <div class="qr-info">
                     <div class="qr-steps">
-                      <div><span>1</span><p>笔记本开启移动热点，或让手机与电脑连接同一个 Wi-Fi。</p></div>
-                      <div><span>2</span><p>用手机系统相机扫描左侧二维码，浏览器打开后会<strong>自动拉取当前任务</strong>并写入本机缓存。</p></div>
-                      <div><span>3</span><p>首次使用请先用手机下载并安装下方“本地 CA 证书”（或在浏览器中信任该证书）。只有 HTTPS 受信任，手机才能注册 Service Worker 并显示“已离线就绪”。</p></div>
-                      <div><span>4</span><p>重新扫码打开页面，顶部显示“已离线就绪”后，即可开启飞行模式检查、拍照、签字。</p></div>
+                      <div><span>1</span><p>手机与电脑连接同一 Wi-Fi 或热点</p></div>
+                      <div><span>2</span><p>系统相机扫码，自动拉取当前任务</p></div>
+                      <div><span>3</span><p>按提示信任证书后，可断网检查、拍照、签字</p></div>
                     </div>
                   </div>
                 </div>
-                <div v-if="activeMobileWarning" class="inline-alert warn"><sa-icon name="alert-triangle"/><span>{{ activeMobileWarning }}</span></div>
+
+                <div v-if="activeMobileWarning" class="qr-warning"><sa-icon name="alert-triangle" :size="14"/><span>{{ activeMobileWarning }}</span></div>
+
                 <div class="qr-link-row">
-                  <span class="field-label">手机入口链接（{{ activeMobileChoice && activeMobileChoice.scheme === 'https' ? '当前 HTTPS，可注册 Service Worker 离线缓存' : '当前 HTTP 模式，离线缓存可能不可用' }}）</span>
-                  <div class="qr-url-box"><code>{{ activeMobileUrl }}</code><button class="btn small ghost" @click="copyMobileLink(activeMobileUrl)"><sa-icon name="copy" :size="15"/>复制链接</button></div>
+                  <div class="qr-link-head">
+                    <span class="field-label">手机入口链接</span>
+                    <a v-if="activeMobileChoice && activeMobileChoice.scheme === 'https'" class="text-btn accent" :href="activeMobileCaUrl" target="_blank" rel="noopener">下载 CA 证书（手机首次安装）</a>
+                  </div>
+                  <div class="qr-url-box"><code>{{ activeMobileUrl }}</code><button class="btn small secondary" @click="copyMobileLink(activeMobileUrl)"><sa-icon name="copy" :size="15"/>复制链接</button></div>
                 </div>
-                <div class="qr-alt" v-if="activeMobileChoice">
-                  <span>当前地址：<code>{{ activeMobileChoice.iface_label }} · {{ activeMobileChoice.scheme.toUpperCase() }} :{{ activeMobileChoice.port }}</code></span>
-                  <span v-if="mobileLink.https_enabled">（HTTPS {{ mobileLink.https_port }} / HTTP {{ mobileLink.http_port }}）</span>
-                  <button class="text-btn" @click="copyMobileLink(activeMobileUrl)">复制当前链接</button>
-                  <a v-if="activeMobileChoice.scheme === 'https'" class="text-btn accent" :href="activeMobileCaUrl" target="_blank" rel="noopener">下载本地 CA 证书（手机安装用）</a>
-                </div>
-                <div class="qr-note">
-                  <sa-icon name="info" :size="16"/>
-                  <p>手机端数据保存在手机浏览器 IndexedDB 中，回传前请勿清除浏览器数据。没有局域网时，可在手机“完成检查”页导出 ZIP，再回到 PC 工作台点击“导入手机数据包”。</p>
-                </div>
+
+                <details class="qr-more">
+                  <summary>网络地址与高级设置</summary>
+                  <div class="qr-more-body">
+                    <div class="qr-switch-line" v-if="mobileChoices.length && mobileMode !== 'manual'">
+                      <label class="field-label" for="mobileChoice">切换检测到的网络地址</label>
+                      <select id="mobileChoice" class="input qr-choice-select" :value="mobileChoiceKey" @change="applyMobileChoice">
+                        <option v-for="c in mobileChoices" :key="c.key" :value="c.key">{{ c.label }}</option>
+                      </select>
+                    </div>
+                    <p class="qr-switch-hint" v-if="mobileMode !== 'manual'">每 3 秒自动检测网络；更换 Wi-Fi 或热点后二维码自动更新，无需重启。</p>
+                    <p class="qr-switch-hint" v-else>自动检测已暂停，可重新填写地址或恢复自动检测。</p>
+                    <div class="qr-manual-toggle">
+                      <button type="button" class="text-btn" @click="toggleMobileManual">{{ mobileManualOpen ? '收起手动创建' : '手动指定 IP / 地址' }}</button>
+                      <button type="button" class="text-btn accent" v-if="mobileMode === 'manual'" :disabled="mobileRefreshing" @click="restoreAutoMobile">恢复自动检测</button>
+                    </div>
+                    <div class="qr-manual-panel" v-if="mobileManualOpen">
+                      <div class="qr-manual-fields">
+                        <label class="qr-manual-field grow"><span>电脑 IP / 主机名</span><input class="input" v-model.trim="mobileManualHost" placeholder="如 192.168.1.100 或 my-pc" autocomplete="off" spellcheck="false" @keyup.enter="applyManualMobile"></label>
+                        <label class="qr-manual-field scheme"><span>协议</span><select class="input" v-model="mobileManualScheme" @change="onManualSchemeChange"><option value="https" :disabled="mobileLink && !mobileLink.https_enabled">HTTPS</option><option value="http">HTTP</option></select></label>
+                        <label class="qr-manual-field port"><span>端口</span><input class="input" type="number" min="1" max="65535" v-model="mobileManualPort" @keyup.enter="applyManualMobile"></label>
+                        <button type="button" class="btn small primary qr-manual-go" :disabled="mobileManualBusy" @click="applyManualMobile"><sa-icon :name="mobileManualBusy ? 'refresh' : 'link'" :size="14" :class="{ spin: mobileManualBusy }"/>{{ mobileManualBusy ? '生成中…' : '生成二维码' }}</button>
+                      </div>
+                      <p class="qr-manual-err" v-if="mobileManualError"><sa-icon name="alert-circle" :size="14"/><span>{{ mobileManualError }}</span></p>
+                      <p class="qr-manual-tip">手动地址仅本次生效，不写入配置。</p>
+                    </div>
+                    <div class="qr-notice" v-if="mobileNotice" role="status"><sa-icon name="info" :size="14"/><span>{{ mobileNotice }}</span><button type="button" class="qr-notice-x" title="知道了" aria-label="关闭提示" @click="mobileNotice = ''">×</button></div>
+                    <p class="qr-more-text">手机端数据保存在浏览器中，回传前请勿清除浏览器数据；没有局域网时，可在手机端导出 ZIP 回传，或改用「离线任务文件」。</p>
+                  </div>
+                </details>
+
+                <details class="qr-more qr-wifi-more">
+                  <summary>审核员不在同一 Wi-Fi？生成 Wi-Fi 连接二维码</summary>
+                  <div class="qr-more-body wifi-connect">
+                    <p class="qr-more-text">手机系统相机先扫 Wi-Fi 二维码加入网络，再扫上方任务二维码。适用于同一热点下的多位审核员，免去手输密码。</p>
+                    <div class="wifi-form">
+                      <label class="wifi-field grow"><span>Wi-Fi 名称（SSID）</span><input class="input" v-model.trim="wifiSsid" placeholder="如：OPPO A3x 5G" autocomplete="off" spellcheck="false"></label>
+                      <label class="wifi-field grow"><span>Wi-Fi 密码</span><input class="input" v-model="wifiPassword" type="text" placeholder="开放网络可留空" autocomplete="off" spellcheck="false"></label>
+                      <label class="wifi-field sec"><span>加密方式</span><select class="input" v-model="wifiSecurity"><option value="WPA">WPA / WPA2 / WPA3</option><option value="WEP">WEP</option><option value="nopass">无密码</option></select></label>
+                      <button type="button" class="btn small primary wifi-gen-btn" @click="buildWifiQr"><sa-icon name="wifi" :size="15"/>生成 Wi-Fi 二维码</button>
+                    </div>
+                    <p class="qr-manual-err" v-if="wifiQrError"><sa-icon name="alert-circle" :size="14"/><span>{{ wifiQrError }}</span></p>
+                    <div class="wifi-qr-wrap" v-if="wifiQrText">
+                      <div ref="wifiQrBox" class="wifi-qr-canvas" role="img" :aria-label="'连接 Wi-Fi ' + wifiSsid + ' 的二维码'"></div>
+                      <div class="wifi-qr-side">
+                        <strong>{{ wifiSsid }}</strong>
+                        <p>用手机系统相机扫左侧二维码加入 Wi-Fi，再扫上方任务二维码打开任务。</p>
+                        <p class="wifi-qr-note">微信扫一扫可能只显示文本，扫码连 Wi-Fi 请用系统相机。</p>
+                      </div>
+                    </div>
+                  </div>
+                </details>
+                </template>
               </template>
+              </template>
+
+              <!-- 离线任务文件：不在电脑身边、无法扫码连网的检查员 -->
+              <div v-else class="offline-panel">
+                <div class="offline-hero">
+                  <div class="offline-hero-icon"><sa-icon name="package" :size="24"/></div>
+                  <div class="offline-hero-copy">
+                    <strong>导出离线检查任务</strong>
+                    <p>发给不在电脑身边的检查员，微信发送即可，无需联网。</p>
+                  </div>
+                </div>
+                <div class="offline-action">
+                  <button type="button" class="btn primary offline-export-btn" :disabled="offlineBusy" @click="downloadOfflineTask"><sa-icon :name="offlineBusy ? 'refresh' : 'download'" :class="{ spin: offlineBusy }"/>{{ offlineBusy ? '正在打包任务与照片…' : '导出离线检查任务 (.html)' }}</button>
+                  <span class="offline-action-meta">含 {{ items.length }} 个检查项 · {{ offlineSubCount }} 个核查点 · {{ offlinePhotoCount }} 张现场照片<template v-if="offlineSignatureImageCount"> · {{ offlineSignatureImageCount }} 张手写签名</template></span>
+                </div>
+                <ol class="offline-flow">
+                  <li><span class="offline-step-no">1</span><div><strong>微信发送</strong><p>把下载的 HTML 文件发给检查员</p></div></li>
+                  <li><span class="offline-step-no">2</span><div><strong>离线填写</strong><p>对方用手机浏览器打开，完成后导出回传文件</p></div></li>
+                  <li><span class="offline-step-no">3</span><div><strong>导入合并</strong><p>工作台点「导入手机数据包」选择回传 JSON</p></div></li>
+                </ol>
+                <details class="qr-more">
+                  <summary>文件内容与合并说明</summary>
+                  <div class="qr-more-body">
+                    <p class="qr-more-text">任务文件只在本机生成，不包含电脑 IP、端口或访问令牌，可安全通过微信发送。回传文件只含本次检查结果、新增照片与签名，导入时与 PC 最新记录合并，不覆盖整改评审数据。</p>
+                  </div>
+                </details>
+              </div>
             </div>
             <div class="modal-foot">
-              <span class="foot-note"><sa-icon name="shield" :size="14"/>仅在同一局域网内传输，数据不经过外网</span>
+              <span class="foot-note"><sa-icon name="shield" :size="14"/>{{ mobileTab === 'offline' ? '文件仅在本机生成，不含电脑地址与访问令牌' : '仅在同一局域网内传输，数据不经过外网' }}</span>
               <div class="foot-right"><button class="btn ghost" @click="closeMobileModal">关闭</button></div>
             </div>
           </div>
