@@ -5,8 +5,8 @@
 - 末尾自动追加《附件：不符合项（NC）及整改闭环追踪表》：
   每张 NC 以“整改前照片（左）| 整改后照片（右）”并排嵌入同一行两个单元格，
   同时展示责任部门/人、期限、问题描述、整改措施、完成日期、责任方签字图片（或文字）与评审闭环信息；
-- 支持四个签字角色的手写签名图片（meta.signature_images），
-  没有签名图片时回退为手写体文字姓名；
+- 支持四个签字角色按签字人分别保存的手写签名图片（meta.signature_images），
+  签名表按实际人数动态增行，没有图片的签字位回退为姓名文字；
 - 支持 NC 整改前后照片嵌入与上期遗留 NC 复查表。
 """
 from __future__ import annotations
@@ -146,12 +146,21 @@ def render_docx(
         ctx = build_document_context(record)
         keepalive: list = []
 
-        # ---- 签名（图片优先，文字兜底）
-        sigs = ctx.get("signatures") or {}
-        sig_imgs = ctx.get("signature_images") or {}
-        for role, width_cm in (("leader", 3.0), ("deputy", 3.0), ("members", 3.4), ("auditee", 3.0)):
-            img = _signature_value(tpl, sig_imgs.get(role, ""), width_cm, keepalive)
-            ctx[f"sig_{role}"] = img if img is not None else (sigs.get(role) or "")
+        # ---- 多人签名表：每行两格，行数随实际签字位数量变化（图片优先，姓名兜底）
+        signature_rows: list[list[dict]] = []
+        signature_cells: list[dict] = []
+        for slot in ctx.get("signature_slots") or []:
+            name = slot.get("name") or ""
+            label = slot.get("role_label") or ""
+            caption = f"{label}签字：" if not name else f"{label} · {name} 签字："
+            img = _signature_value(tpl, slot.get("image") or "", 2.8, keepalive)
+            signature_cells.append({"caption": caption, "image": img if img is not None else name})
+        for index in range(0, len(signature_cells), 2):
+            row = signature_cells[index : index + 2]
+            if len(row) == 1:
+                row.append({"caption": "", "image": ""})
+            signature_rows.append(row)
+        ctx["signature_rows"] = signature_rows
 
         # ---- NC 整改前后对比照片（左前 / 右后并排；按比例限制在 5.8×5.0cm 内，行高 atLeast 自适应）与责任方电子签名图片
         for nc in ctx["ncs"]:

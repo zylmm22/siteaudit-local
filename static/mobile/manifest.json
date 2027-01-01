@@ -7,7 +7,7 @@
   "start_url": "/mobile/",
   "scope": "/mobile/",
   "display": "standalone",
-  "orientation": "portrait-primary",
+  "orientation": "any",
   "theme_color": "#0067c0",
   "background_color": "#e9eff7",
   "categories": ["business", "productivity"],

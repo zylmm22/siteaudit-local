@@ -62,10 +62,10 @@
         importingReceipts: false,
         receiptReport: null,
         sigRoles: [
-          { key: 'leader', label: '检查组组长', placeholder: '姓名' },
-          { key: 'deputy', label: '检查组副组长', placeholder: '姓名' },
-          { key: 'members', label: '检查组成员', placeholder: '多人以顿号分隔' },
-          { key: 'auditee', label: '被检查人', placeholder: '姓名 / 岗位' },
+          { key: 'leader', label: '检查组组长', placeholder: '多人用顿号、逗号或分号分隔' },
+          { key: 'deputy', label: '检查组副组长', placeholder: '多人用顿号、逗号或分号分隔' },
+          { key: 'members', label: '检查组成员', placeholder: '多人用顿号、逗号或分号分隔' },
+          { key: 'auditee', label: '被检查人', placeholder: '多人用顿号、逗号或分号分隔' },
         ],
       };
     },
@@ -113,8 +113,9 @@
       },
       offlineSignatureImageCount() {
         if (!this.record || !this.record.meta) return 0;
-        const imgs = this.record.meta.signature_images || {};
-        return Object.keys(imgs).filter((k) => typeof imgs[k] === 'string' && imgs[k]).length;
+        return this.sigRoles.reduce((count, role) => (
+          count + SA.signatureImageValues(this.record.meta, role.key).filter(Boolean).length
+        ), 0);
       },
       activeMobileChoice() {
         const list = this.mobileChoices;
@@ -745,20 +746,39 @@
         this.aiBatch = { running: false, total: 0, done: 0, ok: 0, failed: [], current: null, aborted: false, finished: false };
       },
       // ------------------------------------------------------------ 签字
-      openSignature(s) {
-        const imgs = (this.record.meta.signature_images || {});
-        this.sigPad = { open: true, role: s.key, label: s.label, initial: imgs[s.key] || '' };
+      signerSlots(s) {
+        return SA.signatureEntries(this.record.meta, s);
+      },
+      addSignature(s) {
+        const next = SA.nextSignature(this.record.meta, s);
+        this.openSignature(s, next.index, next.name);
+      },
+      openSignature(s, index, name) {
+        const images = SA.signatureImageValues(this.record.meta, s.key);
+        this.sigPad = {
+          open: true,
+          role: s.key,
+          index,
+          label: name ? `${s.label} · ${name}` : s.label,
+          initial: images[index] || '',
+        };
       },
       applySignature(dataUrl) {
         if (!this.record.meta.signature_images) this.record.meta.signature_images = {};
-        this.record.meta.signature_images[this.sigPad.role] = dataUrl;
+        const images = SA.signatureImageValues(this.record.meta, this.sigPad.role);
+        images[this.sigPad.index] = dataUrl;
+        this.record.meta.signature_images[this.sigPad.role] = images;
         this.sigPad.open = false;
         this.markDirty();
         this.$root.toast('手写签名已更新，保存后写入本机。', 'success', 2200);
       },
-      removeSignature(role) {
+      removeSignature(role, index) {
         if (this.record.meta.signature_images) {
-          delete this.record.meta.signature_images[role];
+          const images = SA.signatureImageValues(this.record.meta, role);
+          images[index] = '';
+          while (images.length && !images[images.length - 1]) images.pop();
+          if (images.length) this.record.meta.signature_images[role] = images;
+          else delete this.record.meta.signature_images[role];
           this.markDirty();
         }
       },
@@ -1473,15 +1493,20 @@
                 <label :for="'sigInput-' + s.key">{{ s.label }}签字</label>
                 <div class="sign-control">
                   <input :id="'sigInput-' + s.key" class="input" v-model="record.meta.signatures[s.key]" :placeholder="s.placeholder" @input="markDirty">
-                  <button type="button" class="btn tiny ghost" :aria-label="'手写' + s.label + '签名'" @click="openSignature(s)"><sa-icon name="pen" :size="14"/>手写</button>
                 </div>
-                <div v-if="record.meta.signature_images && record.meta.signature_images[s.key]" class="sig-thumb">
-                  <img :src="record.meta.signature_images[s.key]" :alt="s.label + '的手写签名'">
-                  <button type="button" class="sig-remove" title="移除手写签名" :aria-label="'移除' + s.label + '的手写签名'" @click="removeSignature(s.key)"><sa-icon name="x" :size="12"/></button>
+                <div class="signature-strip" :class="{ empty: !signerSlots(s).length }">
+                  <div class="signature-entry" v-for="slot in signerSlots(s)" :key="s.key + '-' + slot.index">
+                    <button type="button" class="signature-preview" :aria-label="'重签' + (slot.name || s.label) + '的签名'" @click="openSignature(s, slot.index, slot.name)">
+                      <img :src="slot.image" :alt="(slot.name || s.label) + '的手写签名'">
+                      <span>{{ slot.name || s.label }}</span>
+                    </button>
+                    <button type="button" class="signature-remove" title="移除该签名" :aria-label="'移除' + (slot.name || s.label) + '的手写签名'" @click="removeSignature(s.key, slot.index)"><sa-icon name="x" :size="11"/></button>
+                  </div>
+                  <button type="button" class="signature-add" :aria-label="'添加' + s.label + '签名'" @click="addSignature(s)"><sa-icon name="pen" :size="14"/>{{ signerSlots(s).length ? '继续签字' : '点击签字' }}</button>
                 </div>
               </div>
             </div>
-            <p class="hint meta-hint"><sa-icon name="info" :size="14"/>同时填写姓名与手写签名时，导出文档优先使用手写签名图片；责任部门回执中的责任人电子签名保存在对应 NC 的整改记录，并嵌入 Word / PDF 归档附件。</p>
+            <p class="hint meta-hint"><sa-icon name="info" :size="14"/>多人姓名请用顿号、逗号或分号分隔；每个人独立签名，导出时按实际签字位生成签名表。责任部门回执中的责任人电子签名保存在对应 NC 的整改记录。</p>
           </div>
         </section>
 

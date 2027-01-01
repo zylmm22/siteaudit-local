@@ -104,11 +104,11 @@ h1, h2, h3, p { margin: 0; overflow-wrap: break-word; }
 }
 .m-top-rid { overflow: hidden; color: var(--m-ink); font-family: var(--m-mono); font-size: 12px; font-weight: 700; letter-spacing: .1px; white-space: nowrap; text-overflow: ellipsis; max-width: 148px; }
 .m-top-stats { display: flex; align-items: center; gap: 4px; margin-left: auto; min-width: 0; }
-.m-top-pill { display: inline-flex; align-items: baseline; gap: 3px; height: 28px; padding: 0 8px; border-radius: 999px; background: rgba(0, 0, 0, .045); color: var(--m-muted); font-size: 10.5px; white-space: nowrap; }
-.m-top-pill small { font-size: 10px; color: var(--m-muted); }
-.m-top-pill b { color: var(--m-ink); font-family: var(--m-mono); font-size: 12px; font-weight: 700; }
+.m-top-pill { display: inline-flex; align-items: center; justify-content: center; gap: 3px; height: 30px; padding: 0 8px; border-radius: 999px; background: rgba(0, 0, 0, .045); color: var(--m-muted); font-size: 10.5px; line-height: 1; white-space: nowrap; }
+.m-top-pill small { font-size: 10px; line-height: 1; color: var(--m-muted); }
+.m-top-pill b { color: var(--m-ink); font-family: var(--m-mono); font-size: 12px; font-weight: 700; line-height: 1; }
 .m-top-pill.score b { color: var(--m-primary); font-family: var(--m-font-display); font-size: 15px; font-weight: 600; line-height: 1; }
-.m-top-pill.score i { font-style: normal; color: var(--m-muted); font-family: var(--m-mono); font-size: 10px; }
+.m-top-pill.score i { font-style: normal; line-height: 1; color: var(--m-muted); font-family: var(--m-mono); font-size: 10px; }
 .m-fetch-btn {
   position: relative;
   flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
@@ -130,7 +130,14 @@ h1, h2, h3, p { margin: 0; overflow-wrap: break-word; }
   font-size: 12px; line-height: 1.4;
 }
 .m-sw-tip > .m-icon { flex: none; color: var(--m-amber); }
-.m-sw-tip-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.m-sw-tip-text { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; padding: 0; border: none; background: transparent; color: inherit; font-size: inherit; line-height: inherit; text-align: left; }
+.m-sw-tip-text span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.m-sw-tip-text::after { content: "⌄"; flex: none; font-size: 13px; line-height: 1; transition: transform .16s ease; }
+.m-sw-tip.expanded { align-items: flex-start; }
+.m-sw-tip.expanded > .m-icon { margin-top: 3px; }
+.m-sw-tip.expanded .m-sw-tip-text { align-items: flex-start; padding-top: 1px; }
+.m-sw-tip.expanded .m-sw-tip-text span { overflow: visible; white-space: normal; text-overflow: clip; }
+.m-sw-tip.expanded .m-sw-tip-text::after { transform: rotate(180deg); }
 .m-sw-tip-close { position: relative; flex: none; width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: none; border-radius: var(--m-ctrl); background: rgba(157, 93, 0, .12); color: #6b4500; }
 .m-sw-tip-close::after { content: ""; position: absolute; inset: -8px; }
 
@@ -332,16 +339,20 @@ h1, h2, h3, p { margin: 0; overflow-wrap: break-word; }
 /* -------------------------------------------------------------------------- 签名区 */
 .m-sign-card { margin-top: 14px; }
 .m-sign-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
-.m-sign-slot { position: relative; min-width: 0; }
-.m-sign-main { width: 100%; min-height: 112px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 10px 8px; border-radius: var(--m-radius); border: 1px dashed rgba(0, 0, 0, .2); background: rgba(255, 255, 255, .6); color: var(--m-ink); text-align: center; }
-.m-sign-slot.signed .m-sign-main { border-style: solid; border-color: rgba(15, 123, 15, .3); background: rgba(231, 245, 227, .62); padding-bottom: 34px; }
-.m-sign-main img { max-width: 92%; height: 54px; object-fit: contain; display: block; }
-.m-sign-icon { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 6px; background: var(--m-primary-soft); color: var(--m-primary-dark); margin-bottom: 2px; }
-.m-sign-main strong { font-size: 15.5px; font-weight: 600; }
-.m-sign-sub { font-size: 12.5px; color: var(--m-muted); line-height: 1.45; }
-.m-sign-done { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 600; color: var(--m-pass); }
-.m-sign-clear { position: absolute; right: 8px; bottom: 5px; min-height: 34px; padding: 0 10px; border: none; border-radius: var(--m-ctrl); background: rgba(0, 0, 0, .06); color: var(--m-muted); font-size: 12px; font-weight: 600; }
-.m-sign-clear::after { content: ""; position: absolute; inset: -5px; }
+.m-sign-slot { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 7px; border: 1px solid var(--m-line-soft); border-radius: var(--m-radius); background: rgba(255, 255, 255, .55); }
+.m-sign-slot.signed { border-color: rgba(15, 123, 15, .24); background: rgba(231, 245, 227, .45); }
+.m-sign-role-head { display: flex; align-items: center; justify-content: space-between; gap: 5px; min-width: 0; }
+.m-sign-role-head strong { min-width: 0; overflow: hidden; font-size: 13.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.m-sign-role-head span { flex: none; color: var(--m-muted); font-size: 10.5px; }
+.m-sign-strip { display: flex; align-items: stretch; gap: 6px; min-height: 68px; padding: 4px; overflow-x: auto; border-radius: var(--m-ctrl); scrollbar-width: thin; }
+.m-sign-entry { position: relative; flex: 0 0 78px; width: 78px; overflow: hidden; border: 1px solid rgba(15, 123, 15, .24); border-radius: var(--m-ctrl); background: rgba(255, 255, 255, .86); }
+.m-sign-preview { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 4px 3px 3px; border: none; background: transparent; color: var(--m-ink); }
+.m-sign-preview img { width: 68px; height: 34px; object-fit: contain; display: block; }
+.m-sign-preview span { max-width: 62px; overflow: hidden; font-size: 10.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.m-sign-remove { position: absolute; right: 2px; top: 2px; width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border: none; border-radius: 50%; background: rgba(0, 0, 0, .52); color: #fff; }
+.m-sign-remove::after { content: ""; position: absolute; inset: -5px; }
+.m-sign-add { flex: 0 0 72px; min-height: 62px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 4px; border: 1px dashed rgba(0, 103, 192, .35); border-radius: var(--m-ctrl); background: rgba(0, 103, 192, .07); color: var(--m-primary-dark); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.m-sign-strip.empty .m-sign-add { flex: 1; flex-direction: row; gap: 5px; min-height: 60px; border-color: rgba(0, 0, 0, .2); background: rgba(255, 255, 255, .64); color: var(--m-ink-2); }
 .m-end-tip { display: flex; align-items: flex-start; gap: 7px; padding: 13px 6px 6px; font-size: 13px; line-height: 1.7; color: var(--m-muted); }
 .m-end-tip .m-icon { flex: none; margin-top: 3px; }
 
@@ -415,6 +426,19 @@ h1, h2, h3, p { margin: 0; overflow-wrap: break-word; }
 .m-sig-baseline span { position: absolute; right: 0; bottom: 6px; font-size: 12px; color: var(--m-muted); letter-spacing: 1px; }
 .m-sig-actions { flex: none; display: grid; grid-template-columns: 1fr 1.5fr; gap: 10px; margin-top: 14px; }
 .m-sig-actions .m-btn.ghost { background: rgba(255, 255, 255, .1); color: #fff; border-color: rgba(255, 255, 255, .24); }
+
+@media (orientation: landscape) {
+  .m-sig-overlay .m-overlay-head { min-height: 44px; padding-top: calc(2px + var(--m-safe-top)); padding-bottom: 2px; }
+  .m-sig-body {
+    max-width: none; display: grid; grid-template-columns: minmax(0, 1fr) 148px; grid-template-rows: auto minmax(0, 1fr);
+    min-height: 0; gap: 6px 10px; padding: 7px 12px calc(8px + var(--m-safe-bottom)); overflow: hidden;
+  }
+  .m-sig-body .m-hint { grid-column: 1 / -1; margin: 0 2px; font-size: 12px; line-height: 1.35; }
+  .m-sig-canvas-wrap { grid-column: 1; grid-row: 2; min-height: 0; max-height: none; height: auto; }
+  .m-sig-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .m-sig-actions { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; align-self: end; margin-top: 0; }
+  .m-sig-actions .m-btn { min-height: 48px; }
+}
 
 /* 大图预览（深色亚克力查看器） */
 .m-lightbox { position: fixed; inset: 0; z-index: 140; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px 12px; background: rgba(0, 0, 0, .82); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); animation: m-fade .15s; }

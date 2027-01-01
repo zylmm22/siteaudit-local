@@ -28,7 +28,7 @@ SiteAudit Local 是生产现场过程监督检查与不符合项（NC）整改�
 | 检查任务编号 `GCJL-YYYY-NNN`、逐项判定、实时汇总总分 | 已实现 | `services/domain.py`、`record-editor.js` |
 | NC 自动建卡/编号、空白卡自动撤销、已填卡保留 | 已实现 | `services/domain.py`、`record-editor.js`、`nc-card.js` |
 | 现场照片上传、预览、移除 | 已实现 | `services/storage.py`、`nc-card.js` |
-| 手写签名板（四个签字角色） | 已实现 | `signature-pad.js`、`docx_exporter.py` |
+| 手写签名板（四类签字角色，可按姓名顺序保存多张签名） | 已实现 | `signature-pad.js`、`presentation.py`、`docx_exporter.py` |
 | JSON / XML 自包含归档导入导出（照片 Base64） | 已实现 | `services/archive.py` |
 | Word 套打 + 附件《不符合项（NC）及整改闭环追踪表》（第 4 阶段升级为整改前后对比并排图 + 电子签名 + 评审闭环） | 已实现 | `services/docx_exporter.py`、`templates/check_record_template.docx` |
 | PDF 导出：优先 Word `独立 Word COM（win32com DispatchEx）`，失败自动回退 ReportLab 内置排版 | 已实现 | `services/pdf_exporter.py` |
@@ -40,7 +40,7 @@ SiteAudit Local 是生产现场过程监督检查与不符合项（NC）整改�
 
 | 能力 | 状态 | 位置 |
 |---|---|---|
-| 手机离线 PWA（`/mobile/`）：IndexedDB 实时自动保存、Canvas 压缩拍照（≤1600px / JPEG 0.75）、四角色手写签名 | 已实现 | `static/mobile/` |
+| 手机离线 PWA（`/mobile/`）：IndexedDB 实时自动保存、Canvas 压缩拍照（≤1600px / JPEG 0.75）、四类角色多人手写签名 | 已实现 | `static/mobile/` |
 | Service Worker 离线应用壳缓存 + manifest + 本地图标 | 已实现 | `static/mobile/sw.js`、`manifest.json`、`icons/` |
 | 本地离线 JS 库（JSZip / QRCode / jsQR），无公网 CDN | 已实现 | `static/libs/` |
 | HTTP 8000 + 自签名 HTTPS 8443 双端口启动（cryptography 自动生成本地 CA 与 SAN 服务器证书） | 已实现 | `services/server_runner.py`、`services/https_cert.py`、`scripts/run_server.py` |
@@ -49,7 +49,7 @@ SiteAudit Local 是生产现场过程监督检查与不符合项（NC）整改�
 | 手机端上期未闭环问题复查专区（已落实/仍未落实 + 说明 + 拍照） | 已实现 | `mobile-template.js`、`mobile-check.js`、`domain.py`（`onsite_review.photos`） |
 | 手机端通道 A 局域网回传 + 通道 B 离线导出 `record_id_mobile.zip` | 已实现 | `mobile-sign-finish.js` |
 | PC 工作台“导入手机数据包 (.zip)”备用通道 | 已实现 | `dashboard.js`、`api.js` |
-| 手机签名迁移：`meta.signatures[role]` PNG data URL → PC `meta.signature_images` | 已实现 | `services/domain.py`、`docx_exporter.py`、`pdf_exporter.py` |
+| 多人签名同步：`meta.signatures[role]` 保留按序姓名，`meta.signature_images[role]` 保存同序 PNG data URL/空位；兼容旧单签字符串 | 已实现 | `services/domain.py`、`services/mobile_sync.py`、`services/presentation.py` |
 
 ### 第 3 阶段已实现（详见第 16 节与 `AI_OFFLINE_TEST.md`）
 
@@ -334,8 +334,8 @@ data/records/<record_id>.json ◄── PUT /api/records/{id}（normalize_record
     "max_total_score": 95,
     "status": "draft",
     "prev_record_id": "",
-    "signatures": { "leader": "李组长", "deputy": "", "members": "", "auditee": "张工" },
-    "signature_images": { "leader": "PNG 签名的 data URL（data: 后接 image/png;base64,...）" },
+    "signatures": { "leader": "李组长、王组长", "deputy": "", "members": "丁一、丁二", "auditee": "张工" },
+    "signature_images": { "leader": ["PNG data URL", "PNG data URL"], "members": ["PNG data URL", ""] },
     "created_at": "2026-12-22T16:45:00+08:00",
     "updated_at": "2026-12-22T16:46:00+08:00"
   },
@@ -441,7 +441,7 @@ data/records/<record_id>.json ◄── PUT /api/records/{id}（normalize_record
    - 移除仍处于 `fail` 的关联卡片时，前端会把该子项重置为 `pending`。
 6. **关闭日期**：`review.decision == "accepted"` 且未填关闭日期时，后端自动写入当天 ISO 日期；`pending`/`rejected` 会清空关闭日期。
 7. **上期遗留 NC**：新建任务时导入上期 JSON/XML 归档，`extract_unclosed_ncs()` 筛选 `review.decision != "accepted"` 的卡片，复制到 `prev_unclosed_ncs` 并附加 `source_record_id` 与 `onsite_review`；不修改上期原记录。
-8. **签名**：`meta.signatures` 保存文字姓名；`meta.signature_images` 保存透明背景 PNG 的 data URL（MIME 为 image/png 的 Base64 字符串，仅四个角色）。导出 Word/PDF 时图片优先，文字兜底。
+8. **签名**：`meta.signatures[role]` 保存文字姓名，多人姓名用 `、,，;；` 或换行分隔并保持输入顺序。`meta.signature_images[role]` 保存同序的透明背景 PNG data URL：单签继续使用字符串，多人使用数组，空字符串表示该签字位未签；旧记录里的单字符串格式保持兼容。手机、离线任务与 PC 回传都按签字位合并，不能把多签图片再写回 `signatures` 文本字段。导出 Word/PDF 时按实际已签位置生成签名表，图片优先，未签位置仅在角色完全没有图片时以文字姓名兜底。
 9. **照片对象**：本机工作存档只保存 `path: images/<record_id>/<随机名>.<ext>`；导出归档包时临时附加 `data`（Base64），导入时重新落盘并去掉 `data`。支持 JPG / PNG / WEBP / BMP / GIF，单张上限 15MB（由 `config.py` 控制），Pillow 校验真实性并修正 EXIF 方向。第 3 阶段新增可选照片级字段 `ai_modes`（已运行过的识别模式列表，取值同 `AI_MODES`，去重、过滤非法值）与 `ai_updated_at`（最近识别时间）；旧记录/旧归档缺省时自动忽略。归档导入与手机回传重新落盘照片时通过 `copy_photo_ai_meta()` 保留这两个字段。
 10. **第 3 阶段 AI 字段（均为可选、向后兼容）**：
    - `checklist_items[].photos`：检查项级现场照片数组（默认 `[]`），允许未判为“不符合”的检查项（如核查设备合格证、计量标签、温湿度仪表）拍照并运行 AI 识图；上传仍走 `POST /api/records/{id}/photos?kind=item`，由前端挂到 `item.photos` 后 PUT 保存。
@@ -489,7 +489,7 @@ data/records/<record_id>.json ◄── PUT /api/records/{id}（normalize_record
 | `status` | enum | `draft` / `completed` / `closed` |
 | `prev_record_id` | string | 上期归档记录编号，可为空 |
 | `signatures` | object | `leader/deputy/members/auditee` 文字姓名 |
-| `signature_images` | object | 可选；同上四角色的 PNG data URL；导出优先图片 |
+| `signature_images` | object | 可选；四类角色各自的 PNG data URL 字符串或按签字人排序的数组；空字符串表示未签位，导出优先图片 |
 | `created_at` / `updated_at` | string | 本地时区 ISO 时间戳；`updated_at` 每次保存刷新 |
 
 **`checklist_items[]`**
@@ -547,6 +547,7 @@ PC 主控台默认地址：`http://127.0.0.1:8000`；手机端 HTTPS 地址：`h
 - 业务错误：`{ "detail": "中文错误说明", "code": "error_code" }`，HTTP 400/404/409/413/422/500/503。
 - 校验错误：HTTP 422，`detail` 为可读字符串。
 - 导出响应带 `Content-Disposition: attachment; filename*=UTF-8''...`；PDF 另带 `X-PDF-Engine: word-com | reportlab-fallback`。
+- **局域网访问保护**：回环客户端访问 `/api/*` 免令牌；非回环客户端访问除 `/api/health`、`/api/mobile/ca.crt` 外的 `/api/*` 与 `/media/*` 时，必须通过 `X-SiteAudit-Token` 请求头或 `?token=` 携带访问令牌。令牌优先取 `SITE_AUDIT_TOKEN`，未配置时自动生成并保存在 `data/auth_token.txt`；PC 端手机二维码会附带令牌。带 `Origin` 的浏览器请求还必须来自同源、回环、私有网段或 `.local`，否则返回 403。这是共享令牌保护，不是账号/角色权限系统。
 
 ### 6.2 系统
 
@@ -681,14 +682,15 @@ PC 主控台默认地址：`http://127.0.0.1:8000`；手机端 HTTPS 地址：`h
 | `title` | 最终报告标题：优先 `meta.document_title`，旧记录缺失时按 `title_prefix` + 模板元数据回退生成 |
 | `check_date_cn` | `2026 年 3 月 31 日` |
 | `record_id` / `title_prefix_display` / `status_label` / `total_display` | 编号、受检对象、状态中文、`8 分（满分 100 分）` |
-| `sig_leader` / `sig_deputy` / `sig_members` / `sig_auditee` | 有手写签名图时为 `InlineImage`，否则为文字姓名 |
+| `signature_slots[]` | 按角色、姓名顺序展开的实际签字位：`role/role_label/index/name/image` |
+| `signature_rows[]` | Word 模板用的两列签名表行；每格包含 `caption/image`，行数随实际签字位数量变化 |
 | `items[]` | `item_no, max_score, score, item_text, record_text, resp_dept, resp_person`；`record_text` 自动拼接检查记录与关联 NC 摘要 |
 | `ncs[]` | `nc_id, header_text, description_text, review_line, measures, finish_date, resp_sign, before_imgs[], after_imgs[]` 等 |
 | `nc_count` / `prev_ncs[]` / `prev_count` / `prev_record_display` | 附件统计与上期遗留复查表数据 |
 
 ### 签名与照片嵌入
 
-- `services/docx_exporter.py` 用 `decode_data_url` 读取四个角色签名图，转 PNG 后以 `InlineImage(width=Cm(3.0~3.4))` 渲染；无图回退为文字。NC 责任方 `rectification.resp_sign` 若为图片 data URL，同样转 PNG 以 `InlineImage(width=Cm(2.8))` 嵌入“责任方签字：”之后；若为文字则原样输出。
+- `services/presentation.py::signature_slots()` 按 `signatures` 中的姓名顺序展开 `signature_images` 签字位，只展示实际已签图片；某角色完全没有图片时才输出文字姓名兜底。`docx_exporter.py` 将签字位两两排入动态签名表，`pdf_exporter.py` 用同样的签字位生成网格，每张签名以 `InlineImage(width=Cm(2.8))` 渲染。NC 责任方 `rectification.resp_sign` 若为图片 data URL，同样转 PNG 以 `InlineImage(width=Cm(2.8))` 嵌入“责任方签字：”之后；若为文字则原样输出。
 - 现场照片通过 `Storage.read_photo_as_png_or_jpeg()` 统一转 JPEG（修正 EXIF 方向、压平透明通道、限制最大边 1800px）。附件对比照片在左右单元格内按比例适配到 **最大宽 5.8cm × 最大高 5.0cm**（`docx_exporter._fit_image_cm`：横图受限宽、竖图受限高，均不拉伸变形、不超出单元格），多张时在同一单元格内自动换行；照片单元格上下内边距 100 twips、左右 110 twips；字节相同的照片可能被 Word 复用为同一 media 文件，不影响显示。
 
 ---
@@ -820,7 +822,7 @@ python -m pytest -q
 1. **前后端规则要同步**：前端 `autoScore`/`isUntouchedNc`/NC 编号生成是体验优化，后端 `normalize_record` 才是最终结果；修改规则时两边一起改并补测试。
 2. **`this.record` 被整体替换**：`RecordEditor.save()`、`load()` 会用后端返回替换 `this.record`；上传照片前会先保存以刷新引用，再按 `nc_id` 重新查找目标卡片，避免持有旧对象。
 3. **in-DOM 模板不能自闭合**：见第 10 节。
-4. **`signature_images` 是 data URL**：处理签名时用 `startswith("data:" + "image/")` 判断；不要把签名图片写入 `signatures` 文本字段，XML/JSON 导出会原样保留 `signature_images`。
+4. **`signature_images` 是字符串或数组**：单签沿用字符串，多签按签字人顺序存数组，空字符串表示未签位；处理前统一经 `signature_image_list()` / `SA.signatureImageValues()` 转换。`signatures` 只保存姓名，XML/JSON 导出会原样保留 `signature_images`。回传合并以任务下发时的 `signature_baseline` 指纹逐位判断，不能整角色覆盖。
 5. **Word 表格标签**：`{%tr for ... %}` / `{%tr endfor %}` 必须独占一行；附件追踪表的内容行内还有 `{% for img in ... %}` 内联循环，编辑模板时不要误删。
 6. **PDF 引擎**：Linux/WSL 环境 `独立 Word COM（win32com DispatchEx）` 不可用，自动走 ReportLab；Windows 上若 Word 未激活或 COM 被占用会回退 ReportLab，可在响应头确认。需要稳定 Word 版式请确保已安装并激活 Word。
 7. **文件写入**：所有 JSON 用 UTF-8、`ensure_ascii=False`、原子替换（`storage._atomic_write_json`）；不要用系统默认编码写中文内容。
@@ -840,14 +842,14 @@ python -m pytest -q
 
 - 扫描图片版 PDF、纯图片 Word/Excel 无文本层时无法解析（需第 3 阶段 OCR）；旧版 `.doc` / `.xls` 需先另存为 `.docx` / `.xlsx`。
 - 样例 PDF 曾在第 1 阶段初版缺少序号 3（当时解析为 19 项/95 分）；当前更新后的样例已为 20 项/42 子问题/100 分，并覆盖了跨页续行合并；解析器仍保留缺口提示与补项能力。
-- 服务默认绑定 `0.0.0.0`（HTTP 8000 + HTTPS 8443）以允许手机局域网访问，无登录鉴权；定位为可信现场局域网个人工具，请勿暴露到公网，或设置 `SITE_AUDIT_HOST=127.0.0.1` 仅本机使用。
+- 服务默认绑定 `0.0.0.0`（HTTP 8000 + HTTPS 8443）以允许手机局域网访问。系统使用共享局域网令牌与本地 Origin 校验，但不是账号登录或角色权限系统；拿到令牌的局域网设备可访问记录与媒体。请勿暴露到公网，不需要手机访问时设置 `SITE_AUDIT_HOST=127.0.0.1`。
 - 自签名 HTTPS 需在手机安装并信任本地 CA 后 Service Worker 才可用；仅点过浏览器证书警告时页面可打开、IndexedDB 可保存，但 SW 未就绪（顶部会出现单行离线缓存未就绪提示条，可关闭），断网后可能无法重新打开页面。详见 `MOBILE_OFFLINE_TEST.md`。
 - 手机相机输入依赖 `<input type="file" accept="image/*" capture="environment">`；极少数输出 HEIC/特殊编码的机型浏览器无法在 Canvas 解码，需改用 JPG/PNG 或浏览器拍照。未使用 `getUserMedia`。
 - 手机端无云端账号/多人协作：同一手机清除站点数据或卸载浏览器会丢失未回传的 IndexedDB 数据，请及时回传或导出 ZIP。
 - `prev_unclosed_ncs` 中来自上期归档的照片在“新任务预览阶段”不复制文件；手机端复查新拍照片随任务回传并归档到当前记录 `data/images/<record_id>/`，Word/PDF 复查表以“附现场照片 N 张”文字标注（不嵌入上期复查照片）。
 - 回退 PDF 引擎的换行/分页与 Word 存在细微差异（中文标点换行等），对版式有严格逐页要求时请使用 Word 引擎导出。
 - 删除 NC 卡片中的照片只从记录移除引用，文件仍留在 `data/images/<record_id>/` 直至整条记录删除，避免误删；手机端删除照片会同时删除 IndexedDB 中 Blob。
-- 手机端 `meta.signatures` 直接保存 PNG data URL（按第 2 阶段任务书约定）；回传 PC 时后端迁移到 `meta.signature_images` 并清空文字签名，PC 端再次下发时手机端会把 `signature_images` 合并回 `meta.signatures` 显示。
+- 手机端 `meta.signatures` 保存姓名，`meta.signature_images` 保存按序 PNG data URL/空位；旧任务中若 `signatures` 仍是 PNG data URL，会在载入与回传时迁移。PC 与手机按签字位合并，原姓名不会再因手写签名而被清空。
 - **第 3 阶段 AI 相关限制**：
   - Ollama 与模型需用户在本机另行安装/拉取（见 `AI_OFFLINE_TEST.md`）；未启动 Ollama 时视觉隐患、纸质记录深度识别不可用，但 RapidOCR 证件核验与快速转录仍可用；所有 AI 失败都只提示错误，不阻塞人工检查、保存与导出。
   - 多模态模型识别优先使用 Ollama `/api/tags` 的 `capabilities`（含 `vision`），旧版 Ollama 无此字段时回退到名称/`details.family` 启发式；若仍有个别自定义模型未被标记，可在“AI 设置”手动填写模型名称。
@@ -901,7 +903,7 @@ python -m pytest -q
   - 检查项卡片：大项序号/状态/得分、0–5 分值点选（`max_score > 10` 用数字输入）、一键“全选符合”、子问题大号三态按钮（符合绿/不符合红/不适用灰）、不符合子项下方精简 NC 卡片（描述、严重程度、压缩拍照、责任部门/人、整改截止日期、快捷期限 3/7/15 天）、大项 `record_summary` 自动汇总。
   - 弹层：连接 PC（链接/编号输入、拍照/相册识别二维码、缓存任务列表、扫码说明）、完成与回传（通道 A/B、分享）、全屏签名板、照片灯箱、Toast。
 - 手机端照片：`<input type="file" accept="image/*" capture="environment" multiple>` 唤起系统相机；`mobile-utils.js::compressImage()` 用 `createImageBitmap`（回退 `Image`）解码 → Canvas 缩放至最长边 ≤1600px → `toBlob('image/jpeg', 0.75)` → Blob 存 IndexedDB，缩略图用 `URL.createObjectURL` 回显；不使用 `getUserMedia`。
-- 手写签名：全屏 Canvas 指针绘制（pointer events + `touch-action:none`），输出透明底 PNG `toDataURL('image/png')` 存入 `meta.signatures[role]`；手机端模板直接展示该 data URL；`signature_images` 兼容读取。
+- 手写签名：全屏 Canvas 指针绘制（pointer events + `touch-action:none`），输出透明底 PNG `toDataURL('image/png')` 写入 `meta.signature_images[role]` 的对应签字位；`meta.signatures[role]` 保留按序姓名。每类角色可继续追加签名、单独重签或清除某一位，模板按已签位置显示缩略图与姓名。
 - 二维码：PC 用 `static/libs/qrcode.min.js` 渲染；手机端用 `static/libs/jsQR.js` 识别拍照/相册中的二维码图片并自动拉取任务。
 
 ### 15.3 手机端 IndexedDB 结构（`static/mobile/db.js`）
@@ -910,7 +912,7 @@ python -m pytest -q
 
 | 仓库 | keyPath | 值结构 | 索引/说明 |
 |---|---|---|---|
-| `tasks` | `record_id` | `{record_id, meta, prev_unclosed_ncs, cached_at, updated_at, dirty, synced_at, source_origin}` | `meta.signatures` 含 PNG data URL；`prev_unclosed_ncs[].onsite_review.photos` 置空（照片在 photos 仓库） |
+| `tasks` | `record_id` | `{record_id, meta, prev_unclosed_ncs, cached_at, updated_at, dirty, synced_at, source_origin}` | `meta.signatures` 存姓名，`meta.signature_images` 存按序 PNG data URL/空位；`prev_unclosed_ncs[].onsite_review.photos` 置空（照片在 photos 仓库） |
 | `items` | `id`（`<record_id>::<item_no 补零5位>`） | 检查项对象 + `record_id, order` | 索引 `record_id`；按 `order` 排序恢复 |
 | `ncs` | `id`（`<record_id>::<nc_id>`） | NC 对象（`photos_before/photos_after` 置空）+ `record_id, order` | 索引 `record_id`；照片元数据从 `photos` 重建 |
 | `photos` | `id`（`<record_id>::<nc_id>::<kind>::<photo_id>`） | `{record_id, nc_id, kind, photo_id, filename, mime, caption, blob, created_at}` | 索引 `record_id`；`kind = before | after | prev`（prev 为上期复查照片）；`blob` 为压缩后的 JPEG Blob |
@@ -935,7 +937,7 @@ python -m pytest -q
 | POST | `/api/mobile/sync_upload` | 接收 `multipart/form-data`：① `file` 为 `.zip`（`record.json` + `images/*`）；② `file` 为 `.json` 可配 `images` 文件；③ `record` 字段（JSON 字符串）+ `images` 文件。返回 `{ok:true, action:"created"|"updated", record_id, summary}`。失败：缺照片/坏 ZIP/缺 record.json/非法 JSON → 422；ZIP 上传上限 160MB，解压总量上限 480MB、文件数上限 1500 |
 
 - 手机端照片落盘：`services/mobile_sync.py::_save_record_with_photos()` 先 `normalize_record(copy)` 校验，再按 `data` 内嵌 Base64 或 `photo.path/filename` 的 basename 在 ZIP/表单中查找图片；`Storage.save_image()` 校验真实图片、按随机名保存到 `data/images/<record_id>/`，重写 `path` 并保留原 `id/filename/caption`；缺失任一张引用照片直接 422，不静默丢图。更新已有记录时保留原 `created_at`。
-- 手机签名迁移：`normalize_record()` 发现 `meta.signatures[role]` 以 `data:image/` 开头时，移入 `meta.signature_images[role]` 并清空文字签名；旧 PC 记录的文字签名/`signature_images` 行为不变。
+- 多人签名同步：`normalize_record()` 将旧版写在 `meta.signatures[role]` 的 PNG data URL 迁移到 `meta.signature_images[role]`；姓名文字继续保留在 `signatures`。`signature_baseline` 按签字位保存图片指纹，手机/离线文件回传时只合并真正新增、重签或清除的签字位，不覆盖 PC 后来修改的其他签字人。
 - 上期复查照片：`onsite_review` 新增可选 `photos: [photo...]`；`normalize_prev_ncs`、JSON/XML 归档导出/导入、手机同步落盘、Word/PDF 复查表文字（“附现场照片 N 张”）均已支持。
 - 跨源：应用对 `GET/POST/OPTIONS` 开放 `CORSMiddleware(allow_origins=["*"], allow_credentials=False)`，方便手机从不同局域网地址/端口回传；无 Cookie 凭证。
 
@@ -943,7 +945,7 @@ python -m pytest -q
 
 ```text
 GCJL-2026-001_mobile.zip
-├── record.json          # 完整 Schema 记录；meta.signatures[role] = PNG data URL；
+├── record.json          # 完整 Schema 记录；meta.signatures[role] = 姓名，meta.signature_images[role] = PNG data URL 或数组；
 │                        # nc.photos_before[].path / rectification.photos_after[].path /
 │                        # prev_unclosed_ncs[].onsite_review.photos[].path = "images/<filename>.jpg"
 └── images/

@@ -24,7 +24,7 @@
 [hidden] { display: none !important; }
 .m-item-head { cursor: pointer; }
 .m-thumb button::after { inset: -4px; }
-.m-sign-main img { pointer-events: none; }
+.m-sign-preview img { pointer-events: none; }
 .m-result.info { background: var(--m-blue-soft); color: #1f4f74; border: 1px solid rgba(0, 95, 184, .22); }
 .m-result.info .m-icon { color: var(--m-blue); }
 .m-nc-state.state-rejected { background: var(--m-fail-soft); color: var(--m-fail-dark); }
@@ -96,8 +96,8 @@
 
     <section class="m-card m-sign-card">
       <div class="m-section-head">
-        <div><h2>现场签字确认</h2><p>点击对应角色，在屏幕上手写签名（透明底 PNG 自动保存）</p></div>
-        <span class="m-signed-count" id="signedCount">0/4 已签</span>
+        <div><h2>现场签字确认</h2><p>签完后自动横向排列，可旋转手机横屏签名</p></div>
+        <span class="m-signed-count" id="signedCount">已签 0 人</span>
       </div>
       <div class="m-sign-grid" id="signGrid"></div>
     </section>
@@ -245,6 +245,43 @@
     return text.slice(-120);
   }
   function isDataImage(val) { return typeof val === 'string' && val.indexOf('data:' + 'image/') === 0; }
+  function signatureNames(value) {
+    if (typeof value !== 'string' || !value.trim() || isDataImage(value)) return [];
+    return value.split(/[、,，;；\n]+/).map(function (name) { return name.trim(); }).filter(Boolean);
+  }
+  function signatureImageList(value) {
+    const values = Array.isArray(value) ? value : (typeof value === 'string' ? [value] : []);
+    return values.map(function (image) { return isDataImage(image) ? image : ''; });
+  }
+  function currentSignatureImages(role) {
+    return signatureImageList((meta().signature_images || {})[role]);
+  }
+  function signatureSlots(role) {
+    const names = signatureNames(meta().signatures[role.key]);
+    let images = currentSignatureImages(role.key);
+    const legacy = meta().signatures[role.key];
+    if (!images.some(Boolean) && isDataImage(legacy)) images = [legacy];
+    return images.reduce(function (slots, image, index) {
+      if (image) slots.push({ role: role.key, roleLabel: role.label, index: index, name: names[index] || '', image: image });
+      return slots;
+    }, []);
+  }
+  function nextSignature(role) {
+    const names = signatureNames(meta().signatures[role.key]);
+    const images = currentSignatureImages(role.key);
+    const legacy = meta().signatures[role.key];
+    if (!images.some(Boolean) && isDataImage(legacy)) images[0] = legacy;
+    const index = images.length;
+    return { role: role.key, roleLabel: role.label, index: index, name: names[index] || '', image: '' };
+  }
+  function signatureGroups() {
+    return ROLES.map(function (role) {
+      return { role: role.key, roleLabel: role.label, entries: signatureSlots(role), next: nextSignature(role) };
+    });
+  }
+  function allSignatureSlots() {
+    return ROLES.flatMap(function (role) { return signatureSlots(role); });
+  }
 
   /* ---------------------------------------------------------------------- 预览图提取与状态初始化 */
   function takePreview(photo) {
@@ -256,8 +293,16 @@
   function ensureShape(rec) {
     rec.meta = rec.meta || {};
     if (!rec.meta.signatures || typeof rec.meta.signatures !== 'object') rec.meta.signatures = {};
-    delete rec.meta.signature_images;
-    ROLES.forEach(function (r) { if (typeof rec.meta.signatures[r.key] !== 'string') rec.meta.signatures[r.key] = ''; });
+    if (!rec.meta.signature_images || typeof rec.meta.signature_images !== 'object') rec.meta.signature_images = {};
+    ROLES.forEach(function (r) {
+      const legacy = rec.meta.signatures[r.key];
+      let images = signatureImageList(rec.meta.signature_images[r.key]);
+      if (!images.some(Boolean) && isDataImage(legacy)) images = [legacy];
+      rec.meta.signatures[r.key] = isDataImage(legacy) ? '' : (typeof legacy === 'string' ? legacy : '');
+      if (images.some(Boolean)) rec.meta.signature_images[r.key] = images;
+      else delete rec.meta.signature_images[r.key];
+    });
+    if (!Object.keys(rec.meta.signature_images).length) delete rec.meta.signature_images;
     rec.checklist_items = Array.isArray(rec.checklist_items) ? rec.checklist_items : [];
     rec.nc_records = Array.isArray(rec.nc_records) ? rec.nc_records : [];
     rec.prev_unclosed_ncs = Array.isArray(rec.prev_unclosed_ncs) ? rec.prev_unclosed_ncs : [];
@@ -516,25 +561,29 @@
 
   /* ---------------------------------------------------------------------- 渲染：签字 */
   const signGrid = $('signGrid');
-  function sigValue(role) { return meta().signatures[role] || ''; }
   function renderSigns() {
-    signGrid.innerHTML = ROLES.map(function (r) {
-      const val = sigValue(r.key);
-      const signed = !!val;
-      let body = '';
-      if (isDataImage(val)) {
-        body = '<img src="' + val + '" alt="' + r.label + '的签名"><span class="m-sign-done">' + icon('check', 14) + r.label + ' · 已签</span>';
-      } else {
-        body = '<span class="m-sign-icon" aria-hidden="true">' + icon('pen', 22) + '</span><strong>' + r.label + '</strong><span class="m-sign-sub">' + (val ? '已填：' + esc(val) : '点击手写签名') + '</span>';
-      }
+    const groups = signatureGroups();
+    signGrid.innerHTML = groups.map(function (group) {
+      const entries = group.entries.map(function (entry) {
+        const displayName = entry.name || '第 ' + (entry.index + 1) + ' 位';
+        return ''
+          + '<div class="m-sign-entry">'
+          + '  <button type="button" class="m-sign-preview" data-slot-role="' + entry.role + '" data-slot-index="' + entry.index + '" data-slot-name="' + esc(entry.name) + '" aria-label="重签 ' + esc(displayName) + '">'
+          + '    <img src="' + entry.image + '" alt="' + esc(displayName) + '的签名"><span>' + esc(displayName) + '</span>'
+          + '  </button>'
+          + '  <button type="button" class="m-sign-remove" data-clear-role="' + entry.role + '" data-clear-index="' + entry.index + '" data-name="' + esc(entry.name) + '" aria-label="移除 ' + esc(displayName) + ' 的签名">' + icon('x', 11) + '</button>'
+          + '</div>';
+      }).join('');
+      const addLabel = group.entries.length ? '继续签字' : '点击签字';
       return ''
-        + '<div class="m-sign-slot' + (signed ? ' signed' : '') + '">'
-        + '  <button type="button" class="m-sign-main" data-role="' + r.key + '" aria-label="' + (signed ? r.label + ' 已签名，点击可重新手写' : r.label + '：点击手写签名') + '">' + body + '</button>'
-        + (signed ? '  <button type="button" class="m-sign-clear" data-clear-role="' + r.key + '" aria-label="清除' + r.label + '的签名">清除</button>' : '')
+        + '<div class="m-sign-slot' + (group.entries.length ? ' signed' : '') + '">'
+        + '  <div class="m-sign-role-head"><strong>' + esc(group.roleLabel) + '</strong><span>' + (group.entries.length ? group.entries.length + ' 人已签' : '待签') + '</span></div>'
+        + '  <div class="m-sign-strip' + (group.entries.length ? '' : ' empty') + '">' + entries
+        + '    <button type="button" class="m-sign-add" data-add-role="' + group.role + '" aria-label="为' + esc(group.roleLabel) + '添加签名">' + icon('pen', 15) + addLabel + '</button>'
+        + '  </div>'
         + '</div>';
     }).join('');
-    const count = ROLES.filter(function (r) { return !!sigValue(r.key); }).length;
-    $('signedCount').textContent = count + '/4 已签';
+    $('signedCount').textContent = '已签 ' + allSignatureSlots().length + ' 人';
   }
 
   /* ---------------------------------------------------------------------- 顶部统计 / 保存状态 */
@@ -1076,19 +1125,21 @@
   const sigCanvas = $('sigCanvas');
   const sigApplyBtn = $('sigApply');
   let sigRole = '';
+  let sigIndex = 0;
   let sigCtx = null;
   let sigDrawing = false;
   let sigHasStroke = false;
   let sigLast = null;
   let sigInitial = '';
 
-  function openSig(role) {
+  function openSig(role, index, name) {
     const r = ROLES.find(function (x) { return x.key === role; });
     if (!r) return;
     sigRole = role;
-    const existing = sigValue(role);
+    sigIndex = Number(index) || 0;
+    const existing = currentSignatureImages(role)[sigIndex] || '';
     sigInitial = isDataImage(existing) ? existing : '';
-    $('sigTitle').textContent = r.label + ' · 手写签名';
+    $('sigTitle').textContent = (name ? r.label + ' · ' + name : r.label) + ' · 手写签名';
     sigOverlay.hidden = false;
     $('app').classList.add('has-overlay');
     requestAnimationFrame(initSigCanvas);
@@ -1214,8 +1265,10 @@
     // 没有重新落笔时保留原签名图（不重新编码），回传合并时才能识别出“未重签”而不覆盖 PC 新签名
     const dataUrl = sigHasStroke ? trimmedSignatureDataUrl() : sigInitial;
     const r = ROLES.find(function (x) { return x.key === sigRole; });
-    meta().signatures[sigRole] = dataUrl;
-    delete meta().signature_images;
+    const images = currentSignatureImages(sigRole);
+    images[sigIndex] = dataUrl;
+    if (!meta().signature_images) meta().signature_images = {};
+    meta().signature_images[sigRole] = images;
     closeSig();
     touchAndSave(true);
     renderSigns();
@@ -1228,16 +1281,33 @@
       e.stopPropagation();
       const role = clearBtn.getAttribute('data-clear-role');
       const r = ROLES.find(function (x) { return x.key === role; });
-      if (!window.confirm('确定清除“' + (r ? r.label : '') + '”的签名吗？')) return;
-      delete meta().signatures[role];
-      delete meta().signature_images;
+      const index = Number(clearBtn.getAttribute('data-clear-index')) || 0;
+      const name = clearBtn.getAttribute('data-name') || '';
+      const label = name ? (r ? r.label + ' · ' : '') + name : (r ? r.label : '');
+      if (!window.confirm('确定清除“' + label + '”的签名吗？')) return;
+      const images = currentSignatureImages(role);
+      images[index] = '';
+      while (images.length && !images[images.length - 1]) images.pop();
+      if (!meta().signature_images) meta().signature_images = {};
+      if (images.length) meta().signature_images[role] = images;
+      else delete meta().signature_images[role];
       touchAndSave(true);
       renderSigns();
       toast('已清除签名', 'info', 1800);
       return;
     }
-    const main = e.target.closest('.m-sign-main');
-    if (main) openSig(main.getAttribute('data-role'));
+    const preview = e.target.closest('.m-sign-preview');
+    if (preview) {
+      openSig(preview.getAttribute('data-slot-role'), preview.getAttribute('data-slot-index'), preview.getAttribute('data-slot-name'));
+      return;
+    }
+    const add = e.target.closest('[data-add-role]');
+    if (add) {
+      const role = add.getAttribute('data-add-role');
+      const r = ROLES.find(function (x) { return x.key === role; });
+      const next = nextSignature(r);
+      openSig(next.role, next.index, next.name);
+    }
   });
 
   /* ---------------------------------------------------------------------- 导出回传文件 */
@@ -1257,7 +1327,7 @@
     out.meta = out.meta || {};
     out.meta.updated_at = new Date().toISOString();
     out.meta.signatures = Object.assign({}, out.meta.signatures || {});
-    delete out.meta.signature_images;
+    if (out.meta.signature_images) out.meta.signature_images = Object.assign({}, out.meta.signature_images);
     (out.nc_records || []).forEach(function (nc) {
       nc.photos_before = (nc.photos_before || []).map(cleanPhotoForExport);
       if (nc.rectification && Array.isArray(nc.rectification.photos_after)) nc.rectification.photos_after = nc.rectification.photos_after.map(cleanPhotoForExport);
@@ -1357,6 +1427,18 @@
   });
   lightbox.addEventListener('click', function (e) { if (e.target === lightbox) closeLightbox(); });
   $('lightboxClose').addEventListener('click', closeLightbox);
+  let sigResizeTimer = null;
+  function resizeSigCanvas() {
+    if (sigOverlay.hidden || !sigCtx) return;
+    clearTimeout(sigResizeTimer);
+    sigResizeTimer = setTimeout(function () {
+      if (sigOverlay.hidden || !sigCtx) return;
+      sigInitial = sigHasStroke ? sigCanvas.toDataURL('image/png') : sigInitial;
+      initSigCanvas();
+    }, 180);
+  }
+  window.addEventListener('resize', resizeSigCanvas);
+  window.addEventListener('orientationchange', resizeSigCanvas);
 
   /* ---------------------------------------------------------------------- 静态文案 / 图标注入与首次渲染 */
   $('topRid').textContent = RECORD_ID;

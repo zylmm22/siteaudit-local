@@ -24,6 +24,51 @@
     return SA.labels.severity[sev] || 'normal';
   };
 
+  SA.signatureNames = function (value) {
+    const text = typeof value === 'string' ? value.trim() : '';
+    if (!text || text.indexOf('data:image/') === 0) return [];
+    return text.split(/[、,，;；\n]+/).map((name) => name.trim()).filter(Boolean);
+  };
+
+  SA.signatureImageValues = function (meta, role) {
+    const source = meta || {};
+    const raw = (source.signature_images || {})[role];
+    const values = Array.isArray(raw) ? raw.slice() : (typeof raw === 'string' ? [raw] : []);
+    const legacy = (source.signatures || {})[role];
+    if (typeof legacy === 'string' && legacy.indexOf('data:' + 'image/') === 0) return [legacy];
+    return values.map((image) => (typeof image === 'string' ? image : ''));
+  };
+
+  SA.signatureEntries = function (meta, role) {
+    const signature = (meta || {}).signatures || {};
+    const names = SA.signatureNames(signature[role.key]);
+    return SA.signatureImageValues(meta, role.key).reduce((entries, image, index) => {
+      if (image) {
+        entries.push({
+          role: role.key,
+          roleLabel: role.label,
+          index,
+          name: names[index] || '',
+          image,
+        });
+      }
+      return entries;
+    }, []);
+  };
+
+  SA.nextSignature = function (meta, role) {
+    const signature = (meta || {}).signatures || {};
+    const names = SA.signatureNames(signature[role.key]);
+    const index = SA.signatureImageValues(meta, role.key).length;
+    return {
+      role: role.key,
+      roleLabel: role.label,
+      index,
+      name: names[index] || '',
+      image: '',
+    };
+  };
+
   SA.todayISO = function () {
     const d = new Date();
     const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);

@@ -59,10 +59,16 @@
 .sign-control { display: flex; gap: 6px; }
 .sign-control .input { flex: 1; min-width: 0; }
 .sign-control .btn { flex: none; }
-.sig-thumb { position: relative; display: flex; align-items: center; justify-content: center; height: 58px; overflow: hidden; border: 1px dashed rgba(0, 0, 0, .16); border-radius: var(--radius-ctrl); background: rgba(255, 255, 255, .82); }
-.sig-thumb img { max-width: 88%; max-height: 48px; object-fit: contain; }
-.sig-remove { position: absolute; right: 4px; top: 4px; display: grid; place-items: center; width: 21px; height: 21px; padding: 0; border: none; border-radius: 50%; background: rgba(0, 0, 0, .07); color: var(--ink-2); cursor: pointer; }
-.sig-remove:hover { color: #fff; background: var(--red); }
+.signature-strip { display: flex; align-items: stretch; gap: 6px; min-height: 64px; padding: 5px; overflow-x: auto; border: 1px solid var(--line-soft); border-radius: var(--radius-ctrl); background: rgba(255, 255, 255, .48); scrollbar-width: thin; }
+.signature-strip.empty { align-items: center; border-style: dashed; }
+.signature-entry { position: relative; flex: 0 0 92px; width: 92px; overflow: hidden; border: 1px solid rgba(15, 123, 15, .24); border-radius: var(--radius-ctrl); background: rgba(231, 245, 227, .55); }
+.signature-preview { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 4px 3px; border: none; background: transparent; color: var(--ink); }
+.signature-preview img { width: 82px; height: 38px; object-fit: contain; }
+.signature-preview span { max-width: 78px; overflow: hidden; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.signature-remove { position: absolute; right: 2px; top: 2px; display: grid; place-items: center; width: 21px; height: 21px; padding: 0; border: none; border-radius: 50%; background: rgba(0, 0, 0, .1); color: var(--ink-2); cursor: pointer; }
+.signature-remove:hover { color: #fff; background: var(--red); }
+.signature-add { flex: 0 0 auto; min-width: 88px; min-height: 54px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 0 8px; border: 1px dashed rgba(0, 103, 192, .35); border-radius: var(--radius-ctrl); background: rgba(0, 103, 192, .06); color: var(--accent-dark); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.signature-strip.empty .signature-add { flex: 1; }
 .meta-hint { display: flex; align-items: flex-start; gap: 6px; margin-top: 12px; }
 .meta-hint .sa-icon { flex: none; margin-top: 2px; }
 

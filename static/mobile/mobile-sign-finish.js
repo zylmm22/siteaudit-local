@@ -5,31 +5,23 @@
 
   Object.assign(M.options.methods, {
     // ------------------------------------------------------------ 手写签名
-    sigImage(role) {
-      if (!this.record) return '';
-      const sigs = this.record.meta.signatures || {};
-      if (M.isDataImage(sigs[role])) return sigs[role];
-      const imgs = this.record.meta.signature_images || {};
-      if (M.isDataImage(imgs[role])) return imgs[role];
-      return '';
-    },
-    sigText(role) {
-      if (!this.record) return '';
-      const v = (this.record.meta.signatures || {})[role];
-      return v && !M.isDataImage(v) ? v : '';
-    },
-    async removeSig(role) {
+    async removeSig(slot) {
       if (!this.record) return;
-      const label = (M.ROLES.find((r) => r.key === role) || {}).label || '';
+      const label = (slot.name ? slot.roleLabel + ' · ' + slot.name : slot.roleLabel) || '';
       if (!window.confirm(`确定清除“${label}”的签名吗？`)) return;
-      if (this.record.meta.signatures) delete this.record.meta.signatures[role];
-      if (this.record.meta.signature_images) delete this.record.meta.signature_images[role];
+      const images = M.signatureImages(this.record, slot.role);
+      images[slot.index] = '';
+      while (images.length && !images[images.length - 1]) images.pop();
+      if (!this.record.meta.signature_images) this.record.meta.signature_images = {};
+      if (images.length) this.record.meta.signature_images[slot.role] = images;
+      else delete this.record.meta.signature_images[slot.role];
       await this.touchAndSave(true);
     },
-    openSig(r) {
-      this.sigRole = r.key;
-      this.sigRoleLabel = r.label;
-      this.sigInitial = this.sigImage(r.key);
+    openSig(slot) {
+      this.sigRole = slot.role;
+      this.sigIndex = slot.index;
+      this.sigRoleLabel = slot.name ? `${slot.roleLabel} · ${slot.name}` : slot.roleLabel;
+      this.sigInitial = slot.image || '';
       this.sigOpen = true;
       this.$nextTick(() => this.initSigCanvas());
     },
@@ -119,9 +111,10 @@
       const octx = out.getContext('2d');
       octx.drawImage(canvas, 0, 0, out.width, out.height);
       const dataUrl = out.toDataURL('image/png');
-      if (!this.record.meta.signatures) this.record.meta.signatures = {};
-      this.record.meta.signatures[this.sigRole] = dataUrl;
-      if (this.record.meta.signature_images) delete this.record.meta.signature_images[this.sigRole];
+      const images = M.signatureImages(this.record, this.sigRole);
+      images[this.sigIndex] = dataUrl;
+      if (!this.record.meta.signature_images) this.record.meta.signature_images = {};
+      this.record.meta.signature_images[this.sigRole] = images;
       this.sigOpen = false;
       await this.touchAndSave(true);
       this.toast(this.sigRoleLabel + '签名已保存到本机', 'success', 2200);
@@ -154,8 +147,7 @@
       if (!this.record) throw new Error('没有可导出的任务');
       if (typeof window.JSZip !== 'function') throw new Error('JSZip 库未加载，请刷新页面后重试');
       const record = M.clone(this.record);
-      // 手机端约定：手写签名 PNG data URL 直接存于 meta.signatures；移除可能存在的旧 signature_images，避免重复
-      delete record.meta.signature_images;
+      // 姓名保留在 signatures；多人手写图片按签字人顺序保存在 signature_images。
       record.meta.updated_at = new Date().toISOString();
       const zip = new JSZip();
       zip.file('record.json', JSON.stringify(record, null, 2));

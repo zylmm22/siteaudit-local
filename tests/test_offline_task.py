@@ -46,9 +46,9 @@ def test_offline_task_render_embeds_previews_and_is_self_contained(sample_templa
     task = build_offline_task(rec, storage)
     assert task["format"] == "siteaudit-offline-task-v1"
     embedded = task["record"]
-    # 签名图片并入 meta.signatures（与手机 PWA 拉取逻辑一致）
-    assert embedded["meta"]["signatures"]["leader"] == signature_data_url
-    assert "signature_images" not in embedded["meta"]
+    # 姓名文字仍留在 signatures，多人手写图片独立存入 signature_images。
+    assert embedded["meta"]["signatures"]["leader"] == "李组长"
+    assert embedded["meta"]["signature_images"]["leader"] == signature_data_url
     # 下发基线指纹：有图片签名的角色记录指纹，没有的记为空串
     assert embedded["meta"]["signature_baseline"] == {
         "leader": _fingerprint(signature_data_url),
@@ -147,6 +147,57 @@ def test_return_without_baseline_only_fills_empty_signature_slots(sample_templat
     assert out["meta"]["signatures"]["leader"] == "李组长"
     assert out["meta"]["signatures"]["auditee"] == "张工" and "auditee" not in out["meta"]["signature_images"]
     assert out["meta"]["signature_images"]["deputy"] == other  # 原本为空的角色照常补上
+
+
+def test_multiple_signers_are_merged_and_cleared_independently(sample_template, storage, sample_photo_bytes, signature_data_url):
+    rec = build_sample_record(sample_template, storage, sample_photo_bytes, signature_data_url)
+    rec["meta"]["signatures"]["leader"] = "李组长、王组长"
+    rec["meta"]["signature_images"]["leader"] = [signature_data_url, ""]
+    rec = normalize_record(rec)
+    storage.save_record(rec)
+    before = storage.get_record("GCJL-2026-001")
+    baseline = build_offline_task(before, storage)["record"]["meta"]["signature_baseline"]
+    assert baseline["leader"] == [_fingerprint(signature_data_url), ""]
+
+    drawn = _sig_url(b"second-leader")
+    ret = copy.deepcopy(before)
+    ret["meta"]["signature_images"]["leader"] = [signature_data_url, drawn]
+    ret["meta"]["signature_baseline"] = baseline
+    sync_mobile_form(ret, [], storage)
+    out = storage.get_record("GCJL-2026-001")
+    assert out["meta"]["signature_images"]["leader"] == [signature_data_url, drawn]
+    assert out["meta"]["signatures"]["leader"] == "李组长、王组长"
+
+    # PC 后来重签第一位；旧包仍携带原图，回传时不得覆盖 PC 新签，第二位的新签仍合并。
+    pc_new = _sig_url(b"pc-first-leader")
+    pc = copy.deepcopy(out)
+    pc["meta"]["signature_images"]["leader"] = [pc_new, drawn]
+    storage.save_record(normalize_record(pc))
+    ret2 = copy.deepcopy(before)
+    ret2["meta"]["signature_images"]["leader"] = [signature_data_url, drawn]
+    ret2["meta"]["signature_baseline"] = baseline
+    sync_mobile_form(ret2, [], storage)
+    out = storage.get_record("GCJL-2026-001")
+    assert out["meta"]["signature_images"]["leader"] == [pc_new, drawn]
+
+    # 新任务带着当前基线下发后，第二位明确清空只影响自己，不删除第一位。
+    baseline2 = build_offline_task(out, storage)["record"]["meta"]["signature_baseline"]
+    ret3 = copy.deepcopy(out)
+    ret3["meta"]["signature_images"]["leader"] = [pc_new]
+    ret3["meta"]["signature_baseline"] = baseline2
+    sync_mobile_form(ret3, [], storage)
+    out = storage.get_record("GCJL-2026-001")
+    assert out["meta"]["signature_images"]["leader"] == pc_new
+    assert out["meta"]["signatures"]["leader"] == "李组长、王组长"
+
+    baseline3 = build_offline_task(out, storage)["record"]["meta"]["signature_baseline"]
+    ret4 = copy.deepcopy(out)
+    ret4["meta"]["signature_images"]["leader"] = []
+    ret4["meta"]["signature_baseline"] = baseline3
+    sync_mobile_form(ret4, [], storage)
+    out = storage.get_record("GCJL-2026-001")
+    assert "leader" not in out["meta"].get("signature_images", {})
+    assert out["meta"]["signatures"]["leader"] == "李组长、王组长"
 
 
 def test_offline_return_json_merges_inline_photos_and_signatures(sample_template, storage, sample_photo_bytes, signature_data_url):
@@ -250,7 +301,7 @@ def test_offline_return_json_merges_inline_photos_and_signatures(sample_template
 
     # 手写签名：被检查人是检查员新签的 → 图片覆盖旧文字姓名；组长回传的是下发旧图（未重签）→ PC 原值保留
     assert out["meta"]["signature_images"]["auditee"] == signature_data_url
-    assert out["meta"]["signatures"]["auditee"] == ""
+    assert out["meta"]["signatures"]["auditee"] == "张工"
     assert out["meta"]["signature_images"]["leader"] == signature_data_url
     assert out["meta"]["signatures"]["leader"] == "李组长"
     assert out["meta"]["signatures"]["deputy"] == "副组长文字签名"

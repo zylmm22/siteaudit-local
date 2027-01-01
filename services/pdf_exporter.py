@@ -228,6 +228,34 @@ def _signature_block(label: str, text: str, data_url: str, styles: dict, keepali
     return _signature_inline(label, text, data_url, styles, keepalive)
 
 
+def _signature_grid(slots: list[dict], styles: dict, keepalive: list) -> Table | None:
+    """把签字位排成双列表格，行数随实际签字人数变化。"""
+    if not slots:
+        return None
+    cells = []
+    for slot in slots:
+        name = slot.get("name") or ""
+        label = f"{slot.get('role_label') or ''}{' · ' + name if name else ''}签字："
+        cells.append(_signature_block(label, name, slot.get("image") or "", styles, keepalive))
+    rows = [cells[index : index + 2] for index in range(0, len(cells), 2)]
+    for row in rows:
+        if len(row) == 1:
+            row.append("")
+    table = Table(rows, colWidths=[13.55 * cm, 13.55 * cm])
+    table.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ]
+        )
+    )
+    return table
+
+
 def render_pdf_fallback(record: dict, storage: Storage, output_path: str | Path) -> Path:
     """使用 ReportLab 直接排版生成 PDF（无 Word 环境的兼容引擎）。"""
     output_path = Path(output_path)
@@ -252,31 +280,15 @@ def render_pdf_fallback(record: dict, storage: Storage, output_path: str | Path)
     # ------------------------------------------------------------------ 顶部元数据
     story.append(_para(f"检查时间：　　{ctx['check_date_cn']}", styles["meta"]))
     story.append(_para(f"记录编号：　　{ctx['record_id']}", styles["meta"]))
-    sigs = ctx.get("signatures") or {}
-    sig_imgs = ctx.get("signature_images") or {}
-    sig_row = Table(
-        [
-            [
-                _signature_block("检查组组长签字：", sigs.get("leader", ""), sig_imgs.get("leader", ""), styles, keepalive),
-                _signature_block("检查组副组长签字：", sigs.get("deputy", ""), sig_imgs.get("deputy", ""), styles, keepalive),
-            ]
-        ],
-        colWidths=[8.4 * cm, 18.7 * cm],
+    signature_slots = ctx.get("signature_slots") or []
+    top_signatures = _signature_grid(
+        [slot for slot in signature_slots if slot.get("role") != "auditee"],
+        styles,
+        keepalive,
     )
-    sig_row.setStyle(
-        TableStyle(
-            [
-                ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-            ]
-        )
-    )
-    story.append(sig_row)
-    story.append(_signature_block("检查组成员签字：", sigs.get("members", ""), sig_imgs.get("members", ""), styles, keepalive))
-    story.append(Spacer(1, 4))
+    if top_signatures is not None:
+        story.append(top_signatures)
+    story.append(Spacer(1, 5))
     story.append(_para(ctx["title"], styles["title"]))
 
     # ------------------------------------------------------------------ 主表
@@ -345,25 +357,13 @@ def render_pdf_fallback(record: dict, storage: Storage, output_path: str | Path)
     story.append(main_table)
     story.append(Spacer(1, 10))
 
-    auditee = _signature_block("被检查人签字：", sigs.get("auditee", ""), sig_imgs.get("auditee", ""), styles, keepalive)
-    if isinstance(auditee, Table):
-        auditee.hAlign = "RIGHT"
-        wrapper = Table([[auditee]], colWidths=[27.1 * cm])
-        wrapper.setStyle(
-            TableStyle(
-                [
-                    ("ALIGN", (0, 0), (-1, -1), "RIGHT"),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 1.0 * cm),
-                    ("TOPPADDING", (0, 0), (-1, -1), 0),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-                ]
-            )
-        )
-        story.append(wrapper)
-    else:
-        aud_style = ParagraphStyle("aud", parent=styles["meta"], alignment=TA_RIGHT, rightIndent=1.0 * cm, spaceAfter=0)
-        story.append(_para(f"被检查人签字：{sigs.get('auditee', '')}", aud_style))
+    auditee_signatures = _signature_grid(
+        [slot for slot in signature_slots if slot.get("role") == "auditee"],
+        styles,
+        keepalive,
+    )
+    if auditee_signatures is not None:
+        story.append(auditee_signatures)
 
     # ------------------------------------------------------------------ 附件页
     story.append(PageBreak())
