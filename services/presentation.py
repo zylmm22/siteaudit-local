@@ -14,6 +14,15 @@ from services.domain import (
     STATUS_LABELS,
     build_title,
     normalize_prev_ncs,
+    signature_image_list,
+    signature_name_list,
+)
+
+SIGNATURE_ROLE_LABELS = (
+    ("leader", "检查组组长"),
+    ("deputy", "检查组副组长"),
+    ("members", "检查组成员"),
+    ("auditee", "被检查人"),
 )
 
 
@@ -33,6 +42,45 @@ def nc_status_label(nc: dict) -> str:
     if decision == "rejected":
         return "已驳回重改"
     return "待整改 / 待评审"
+
+
+def signature_slots(meta: dict) -> list[dict]:
+    """按实际已签图片生成签字位；未签姓名只在完全没有图片时作为文字兜底。"""
+    signatures = meta.get("signatures") or {}
+    images = meta.get("signature_images") or {}
+    slots: list[dict] = []
+    for role, role_label in SIGNATURE_ROLE_LABELS:
+        names = signature_name_list(signatures.get(role))
+        role_images = signature_image_list(images.get(role))
+        if not role_images and isinstance(signatures.get(role), str) and str(signatures.get(role)).startswith("data:"):
+            role_images = [str(signatures[role])]
+        signed = [
+            (index, image)
+            for index, image in enumerate(role_images)
+            if isinstance(image, str) and image.startswith("data:" + "image/")
+        ]
+        if signed:
+            for index, image in signed:
+                slots.append(
+                    {
+                        "role": role,
+                        "role_label": role_label,
+                        "index": index,
+                        "name": names[index] if index < len(names) else "",
+                        "image": image,
+                    }
+                )
+        else:
+            slots.append(
+                {
+                    "role": role,
+                    "role_label": role_label,
+                    "index": 0,
+                    "name": "、".join(names),
+                    "image": "",
+                }
+            )
+    return slots
 
 
 def build_document_context(record: dict) -> dict:
@@ -164,6 +212,7 @@ def build_document_context(record: dict) -> dict:
 
     total = meta.get("total_score", 0)
     max_total = meta.get("max_total_score", 0)
+    slots = signature_slots(meta)
     return {
         "record_id": meta.get("record_id", ""),
         "check_date_cn": format_date_cn(meta.get("check_date", "")),
@@ -181,4 +230,5 @@ def build_document_context(record: dict) -> dict:
         "prev_record_display": meta.get("prev_record_id") or "未关联",
         "signatures": meta.get("signatures") or {},
         "signature_images": meta.get("signature_images") or {},
+        "signature_slots": slots,
     }

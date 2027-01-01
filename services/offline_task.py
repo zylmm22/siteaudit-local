@@ -21,7 +21,7 @@ import copy
 from pathlib import Path
 
 from config import BASE_DIR
-from services.domain import now_iso
+from services.domain import DATA_IMAGE_PREFIX, now_iso, signature_image_list
 from services.errors import ExportError
 from services.mobile_sync import signature_baseline
 from services.rectify_export import compress_photo_data_url, json_for_inline_script
@@ -35,7 +35,6 @@ TASK_FORMAT = "siteaudit-offline-task-v1"
 PREVIEW_MAX_SIDE = 1280
 PREVIEW_QUALITY = 72
 ROLES = ("leader", "deputy", "members", "auditee")
-DATA_IMAGE_PREFIX = "data:" + "image/"
 
 
 def offline_task_filename(record_id: str) -> str:
@@ -66,18 +65,26 @@ def build_offline_task(record: dict, storage: Storage) -> dict:
     rec = copy.deepcopy(record)
     meta = rec.setdefault("meta", {})
 
-    # 与手机 PWA 拉取任务时一致：手写签名图片统一放入 meta.signatures，删除 signature_images
+    # 姓名文字保留在 signatures，按签字人排序的图片列表单独放在 signature_images。
     sigs = dict(meta.get("signatures") or {})
-    sig_imgs = meta.get("signature_images") or {}
+    sig_imgs = dict(meta.get("signature_images") or {})
     for role in ROLES:
         cur = sigs.get(role)
-        img = sig_imgs.get(role)
-        if not (isinstance(cur, str) and cur.startswith(DATA_IMAGE_PREFIX)) and isinstance(img, str) and img.startswith(DATA_IMAGE_PREFIX):
-            sigs[role] = img
-        if not isinstance(sigs.get(role), str):
-            sigs[role] = ""
+        images = signature_image_list(sig_imgs.get(role))
+        if isinstance(cur, str) and cur.startswith(DATA_IMAGE_PREFIX):
+            if not any(images):
+                images = [cur]
+            cur = ""
+        sigs[role] = cur if isinstance(cur, str) else ""
+        if any(images):
+            sig_imgs[role] = images[0] if len(images) == 1 else images
+        else:
+            sig_imgs.pop(role, None)
     meta["signatures"] = sigs
-    meta.pop("signature_images", None)
+    if sig_imgs:
+        meta["signature_images"] = sig_imgs
+    else:
+        meta.pop("signature_images", None)
     # 记录下发时各角色签名图片的指纹：回传合并时据此判断检查员是否真的重写了签名
     meta["signature_baseline"] = signature_baseline(rec)
 

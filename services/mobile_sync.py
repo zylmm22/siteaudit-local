@@ -20,7 +20,15 @@ from pathlib import PurePosixPath
 from typing import Callable
 
 from config import MAX_MOBILE_UPLOAD
-from services.domain import copy_photo_ai_meta, normalize_record, summarize_record
+from services.domain import (
+    DATA_IMAGE_PREFIX,
+    SIGNATURE_ROLES,
+    copy_photo_ai_meta,
+    normalize_record,
+    signature_image_list,
+    signature_name_list,
+    summarize_record,
+)
 from services.errors import ValidationError
 from services.storage import Storage, decode_data_url, validate_id
 
@@ -171,15 +179,14 @@ def _sync_item_photos_soft(item: dict, storage: Storage, record_id: str, lookup:
     item["photos"] = kept
 
 
-_ROLES = ("leader", "deputy", "members", "auditee")
-DATA_IMAGE_PREFIX = "data:" + "image/"
+_ROLES = SIGNATURE_ROLES
 
 
 def _sig_fingerprint(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def signature_baseline(record: dict) -> dict[str, str]:
+def signature_baseline(record: dict) -> dict[str, str | list[str]]:
     """各角色下发时签名图片的指纹（该角色没有图片签名时记为空串）。
 
     随任务下发给手机 / 离线文件，回传时原样带回；合并时据此判断检查员是否真的重写了签名。
@@ -187,13 +194,19 @@ def signature_baseline(record: dict) -> dict[str, str]:
     meta = record.get("meta") or {}
     sigs = meta.get("signatures") or {}
     imgs = meta.get("signature_images") or {}
-    out: dict[str, str] = {}
+    out: dict[str, str | list[str]] = {}
     for role in _ROLES:
         val = sigs.get(role)
-        img = imgs.get(role)
-        if isinstance(val, str) and val.startswith(DATA_IMAGE_PREFIX):
-            img = val
-        out[role] = _sig_fingerprint(img) if isinstance(img, str) and img.startswith(DATA_IMAGE_PREFIX) else ""
+        images = signature_image_list(imgs.get(role))
+        if not any(images) and isinstance(val, str) and val.startswith(DATA_IMAGE_PREFIX):
+            images = [val]
+        count = max(1, len(signature_name_list(val)), len(images))
+        fingerprints = [
+            _sig_fingerprint(img) if isinstance(img, str) and img.startswith(DATA_IMAGE_PREFIX) else ""
+            for img in images[:count]
+        ]
+        fingerprints += [""] * (count - len(fingerprints))
+        out[role] = fingerprints[0] if count == 1 else fingerprints
     return out
 
 
@@ -335,24 +348,48 @@ def _merge_into_existing(
     meta = merged.setdefault("meta", {})
     m_meta = work.get("meta") or {}
     m_sigs = m_meta.get("signatures") or {}
-    m_sig_imgs = m_meta.get("signature_images") or {}
+    m_sig_imgs = m_meta.get("signature_images") if isinstance(m_meta.get("signature_images"), dict) else {}
     cur_sigs = meta.setdefault("signatures", {})
     cur_imgs = meta.setdefault("signature_images", {})
     base_map = baseline if isinstance(baseline, dict) else {}
     for role in _ROLES:
         val = m_sigs.get(role)
-        img = m_sig_imgs.get(role)
-        if isinstance(val, str) and val.startswith(DATA_IMAGE_PREFIX):
-            img = val
+        has_image_field = role in m_sig_imgs
+        incoming = signature_image_list(m_sig_imgs.get(role)) if has_image_field else []
+        legacy_image = isinstance(val, str) and val.startswith(DATA_IMAGE_PREFIX)
+        if legacy_image:
+            incoming = [val]
             val = ""
-        if isinstance(img, str) and img.startswith(DATA_IMAGE_PREFIX):
-            if role in base_map:
-                if _sig_fingerprint(img) == str(base_map.get(role) or ""):
-                    continue  # 与下发时的旧签名一致：检查员未重签
-            elif cur_imgs.get(role) or cur_sigs.get(role):
+        current = signature_image_list(cur_imgs.get(role))
+        if not any(current) and isinstance(cur_sigs.get(role), str) and str(cur_sigs[role]).startswith(DATA_IMAGE_PREFIX):
+            current = [cur_sigs[role]]
+
+        if role in base_map and (has_image_field or legacy_image):
+            raw_base = base_map.get(role)
+            previous = signature_image_list(raw_base)
+            if isinstance(raw_base, str):
+                previous = [raw_base]
+            merged_images = current + [""] * max(0, len(incoming) - len(current), len(previous) - len(current))
+            for index, img in enumerate(incoming):
+                if isinstance(img, str) and img.startswith(DATA_IMAGE_PREFIX):
+                    if index < len(previous) and _sig_fingerprint(img) == str(previous[index] or ""):
+                        continue  # 与下发时的旧签名一致：检查员未重签
+                    merged_images[index] = img
+                elif index < len(previous) and previous[index]:
+                    merged_images[index] = ""  # 新客户端用空位明确表示清除该签字人签名
+            for index in range(len(incoming), len(previous)):
+                if previous[index]:
+                    merged_images[index] = ""  # 清除末尾签名后列表缩短，基线中的旧图也随之移除
+            while merged_images and not merged_images[-1]:
+                merged_images.pop()
+            if any(merged_images):
+                cur_imgs[role] = merged_images[0] if len(merged_images) == 1 else merged_images
+            else:
+                cur_imgs.pop(role, None)
+        elif any(incoming):
+            if cur_imgs.get(role) or cur_sigs.get(role):
                 continue  # 旧客户端无基线：不覆盖 PC 已有签名
-            cur_imgs[role] = img
-            cur_sigs[role] = ""
+            cur_imgs[role] = incoming[0] if len(incoming) == 1 else incoming
         elif isinstance(val, str) and val and not cur_sigs.get(role):
             cur_sigs[role] = val
     return merged

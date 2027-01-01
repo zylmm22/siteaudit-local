@@ -20,7 +20,8 @@
 |---|---|
 | `{{ check_date_cn }}` | 检查日期中文格式，如 `2026 年 3 月 31 日` |
 | `{{ record_id }}` | 记录编号 `GCJL-2026-001` |
-| `{{ sig_leader }}` / `{{ sig_deputy }}` / `{{ sig_members }}` / `{{ sig_auditee }}` | 四个签字角色：有手写签名图时为图片，否则为姓名文字 |
+| `{%tr for row in signature_rows %}` … `{%tr endfor %}` | 多人签名表行循环；每行两格，行数随四个角色的实际签字人数自动变化 |
+| `{{ row[0].caption }}` / `{{ row[0].image }}`（及 `row[1]`） | 单个签字位的角色/姓名说明与手写图片（无图片时为姓名文字） |
 | `{{ title }}` | 最终报告标题：优先 `meta.document_title`（新建任务时可编辑），旧记录缺失时按 `title_prefix` + 模板规则回退生成 |
 | `{%tr for item in items %}` … `{%tr endfor %}` | 主表数据行循环；**必须独占一行**（当前放在首列，整行会被 docxtpl 移除） |
 | `{{ item.item_no }}` | 序号 |
@@ -61,7 +62,7 @@
 - 表格行循环标签 `{%tr ... %}` 必须放在整行内（当前在行首单元格），不要改成普通段落标签 `{%p %}`。
 - 若要增删列：同步修改 `scripts/build_word_template.py` 的列宽与 `services/presentation.py` 的字段；总宽建议保持 27.1cm（A4 横向 29.7cm − 左右各 1.3cm）。
 - 占位符变量名变化时，同步修改 `services/docx_exporter.py` / `services/presentation.py`。
-- 图片尺寸可在 `docx_exporter.py` 调整：四个角色签名 3.0~3.4cm、NC 责任方电子签名 2.8cm、整改前后对比照片适配框 5.8×5.0cm（`_photos_to_inline` 的 `max_w_cm/max_h_cm`，由 `_fit_image_cm` 等比缩放，横图满宽、竖图满高，不拉伸）。PDF 回退引擎对应尺寸/结构在 `services/pdf_exporter.py::_nc_photo_cell` 与 `_signature_inline`。
+- 图片尺寸可在 `docx_exporter.py` 调整：多人签名 2.8cm、NC 责任方电子签名 2.8cm、整改前后对比照片适配框 5.8×5.0cm（`_photos_to_inline` 的 `max_w_cm/max_h_cm`，由 `_fit_image_cm` 等比缩放，横图满宽、竖图满高，不拉伸）。PDF 回退引擎对应尺寸/结构在 `services/pdf_exporter.py::_nc_photo_cell` 与 `_signature_inline`。
 - **行高不要设为“固定值”**：模板生成脚本与导出器都会把 `w:trHeight` 的 `exact`/空规则改为 `atLeast`，确保对比照片与两行 NC 表头不会被裁切；如果直接用 Word 修改 `.docx`，请把行高设为“最小值”或“自动”，并保留 NC 表头两行文案与照片单元格边距。修改生成脚本后必须重新运行它以刷新 `templates/check_record_template.docx`。
 - 修改 `scripts/build_word_template.py` 后必须重新运行脚本生成 `.docx`；若直接用 Word 修改 `.docx`，注意不要破坏合并单元格（gridSpan）与三列网格。修改后无需重启服务，下次点击“导出 Word”即使用新模板。
 - 第 4 阶段模板含 `{% if nc.before_imgs %}` / `{% for img in ... %}` 内联标签；编辑时请保留在同一 run 内，避免被 Word 拆分导致 docxtpl 解析失败。

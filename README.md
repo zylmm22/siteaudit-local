@@ -121,7 +121,8 @@
 
   #### 环境变量与接口文档
 
-  - **通用配置**：`SITE_AUDIT_PORT`（默认 `8000`）、`SITE_AUDIT_HTTPS_PORT`（默认 `8443`）、`SITE_AUDIT_HTTPS=0`（关闭 HTTPS）、`SITE_AUDIT_HOST`、`SITE_AUDIT_DATA_DIR`、`SITE_AUDIT_MOBILE_HOST`
+  - **通用配置**：`SITE_AUDIT_PORT`（默认 `8000`）、`SITE_AUDIT_HTTPS_PORT`（默认 `8443`）、`SITE_AUDIT_HTTPS=0`（关闭 HTTPS）、`SITE_AUDIT_HOST`、`SITE_AUDIT_DATA_DIR`、`SITE_AUDIT_MOBILE_HOST`、`SITE_AUDIT_TOKEN`
+  - **局域网访问令牌**：非回环设备访问记录、媒体与写接口时必须携带令牌；未设置 `SITE_AUDIT_TOKEN` 时首次启动自动生成到 `data/auth_token.txt`，PC 端生成的手机二维码会自动附带令牌。该令牌只保护局域网访问，不是账号或角色权限系统，请勿把服务暴露到公网。
   - **AI 默认值**：`SITE_AUDIT_OLLAMA_URL`（仅允许回环地址）、`SITE_AUDIT_VISION_MODEL`（日常推荐直接在 PC 端“AI 设置”中调整）
   - **API 文档**：<http://127.0.0.1:8000/api/docs>（AI 相关接口：`/api/ai/status`、`/api/ai/settings`、`/api/ai/analyze`）
 
@@ -194,10 +195,11 @@
   | 路径                                   | 用途说明                                                     |
   | :------------------------------------- | :----------------------------------------------------------- |
   | `data/templates/*.json`                | 可复用检查表模板（含内置样例模板）                           |
-  | `data/records/<record_id>.json`        | 检查记录主存档（图片存相对路径，签名迁移至 `meta.signature_images`） |
+  | `data/records/<record_id>.json`        | 检查记录主存档（图片存相对路径；`meta.signatures` 存姓名，`meta.signature_images` 存单个或按序多个签名图） |
   | `data/images/<record_id>/`             | PC 现场照片、手机回传 JPEG 及整改后照片统一归档目录          |
   | `data/exports/<record_id>/`            | Word / PDF 导出缓存（可随时清理）                            |
   | `data/certs/`                          | 本地根 CA 与服务器证书（**请勿外泄私钥**）                   |
+  | `data/auth_token.txt`                  | 自动生成的局域网共享访问令牌（**请勿外泄**；可用 `SITE_AUDIT_TOKEN` 覆盖） |
   | `data/ai_settings.json`                | 本地 AI 设置（Ollama 地址、视觉模型、临期天数、超时与 Prompt） |
   | `templates/check_record_template.docx` | Word 套打模板（可自定义占位符，由 `scripts/build_word_template.py` 生成） |
   | `templates/rectify_template.html`      | 单文件整改 HTML 源模板（内联 CSS + 原生 JS）                 |

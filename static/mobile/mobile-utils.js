@@ -15,6 +15,67 @@
     return typeof value === 'string' && value.indexOf(DATA_IMG) === 0;
   };
 
+  M.signatureNames = function (value) {
+    const text = typeof value === 'string' && !M.isDataImage(value) ? value.trim() : '';
+    return text ? text.split(/[、,，;；\n]+/).map((name) => name.trim()).filter(Boolean) : [];
+  };
+
+  M.signatureImageList = function (value) {
+    const values = Array.isArray(value) ? value : (typeof value === 'string' ? [value] : []);
+    return values.map((image) => (M.isDataImage(image) ? image : ''));
+  };
+
+  M.signatureImages = function (record, role) {
+    const meta = (record && record.meta) || {};
+    const raw = (meta.signature_images || {})[role];
+    let images = M.signatureImageList(raw);
+    const legacy = (meta.signatures || {})[role];
+    if (!images.some(Boolean) && M.isDataImage(legacy)) images = [legacy];
+    return images;
+  };
+
+  M.signatureSlots = function (record, role) {
+    const names = M.signatureNames((((record || {}).meta || {}).signatures || {})[role.key]);
+    const images = M.signatureImages(record, role.key);
+    return images.reduce((slots, image, index) => {
+      if (image) {
+        slots.push({
+          role: role.key,
+          roleLabel: role.label,
+          index,
+          name: names[index] || '',
+          image,
+        });
+      }
+      return slots;
+    }, []);
+  };
+
+  M.nextSignature = function (record, role) {
+    const names = M.signatureNames((((record || {}).meta || {}).signatures || {})[role.key]);
+    const index = M.signatureImages(record, role.key).length;
+    return {
+      role: role.key,
+      roleLabel: role.label,
+      index,
+      name: names[index] || '',
+      image: '',
+    };
+  };
+
+  M.signatureGroups = function (record) {
+    return M.ROLES.map((role) => ({
+      role: role.key,
+      roleLabel: role.label,
+      entries: M.signatureSlots(record, role),
+      next: M.nextSignature(record, role),
+    }));
+  };
+
+  M.allSignatureSlots = function (record) {
+    return M.ROLES.flatMap((role) => M.signatureSlots(record, role));
+  };
+
   const TOKEN_KEY = 'siteaudit_mobile_token';
   M.getAuthToken = function () {
     try { return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; }

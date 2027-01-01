@@ -59,8 +59,9 @@
 
         <!-- 已加载任务：现场检查 -->
         <template v-else>
-          <div v-if="!swReady && swMessage && !swTipDismissed" class="m-sw-tip" role="status" :title="swMessage">
-            <m-icon name="alert" :size="14"/><span class="m-sw-tip-text">{{ swMessage }}</span>
+          <div v-if="!swReady && swMessage && !swTipDismissed" class="m-sw-tip" :class="{ expanded: swTipExpanded }" role="status" :title="swMessage">
+            <m-icon name="alert" :size="14"/>
+            <button type="button" class="m-sw-tip-text" :aria-expanded="swTipExpanded ? 'true' : 'false'" :aria-label="swTipExpanded ? '收起离线缓存提示' : '展开离线缓存提示'" @click="swTipExpanded = !swTipExpanded"><span>{{ swMessage }}</span></button>
             <button type="button" class="m-sw-tip-close" aria-label="关闭离线缓存提示" @click="dismissSwTip"><m-icon name="x" :size="12"/></button>
           </div>
 
@@ -196,23 +197,22 @@
           <!-- 多方触屏手写签名 -->
           <section class="m-card m-sign-card">
             <div class="m-section-head">
-              <div><h2>现场签字确认</h2><p>点击对应角色，在屏幕上手写签名（透明底 PNG 自动保存）</p></div>
-              <span class="m-signed-count">{{ signedCount }}/4 已签</span>
+              <div><h2>现场签字确认</h2><p>签完后自动横向排列，可旋转手机横屏签名</p></div>
+              <span class="m-signed-count">已签 {{ signedCount }} 人</span>
             </div>
             <div class="m-sign-grid">
-              <div class="m-sign-slot" v-for="r in roles" :key="r.key" :class="{ signed: !!sigImage(r.key) || !!sigText(r.key) }">
-                <button type="button" class="m-sign-main" :aria-label="(sigImage(r.key) || sigText(r.key)) ? r.label + ' 已签名，点击可重新手写' : r.label + '：点击手写签名'" @click="openSig(r)">
-                  <template v-if="sigImage(r.key)">
-                    <img :src="sigImage(r.key)" :alt="r.label + '的签名'">
-                    <span class="m-sign-done"><m-icon name="check" :size="14"/>{{ r.label }} · 已签</span>
-                  </template>
-                  <template v-else>
-                    <span class="m-sign-icon" aria-hidden="true"><m-icon name="pen" :size="22"/></span>
-                    <strong>{{ r.label }}</strong>
-                    <span class="m-sign-sub">{{ sigText(r.key) ? '已填：' + sigText(r.key) : '点击手写签名' }}</span>
-                  </template>
-                </button>
-                <button v-if="sigImage(r.key) || sigText(r.key)" type="button" class="m-sign-clear" :aria-label="'清除' + r.label + '的签名'" @click="removeSig(r.key)">清除</button>
+              <div class="m-sign-slot" v-for="group in signGroups" :key="group.role" :class="{ signed: group.entries.length > 0 }">
+                <div class="m-sign-role-head"><strong>{{ group.roleLabel }}</strong><span>{{ group.entries.length ? group.entries.length + ' 人已签' : '待签' }}</span></div>
+                <div class="m-sign-strip" :class="{ empty: !group.entries.length }">
+                  <div class="m-sign-entry" v-for="entry in group.entries" :key="group.role + '-' + entry.index">
+                    <button type="button" class="m-sign-preview" :aria-label="'重签 ' + (entry.name || group.roleLabel + '第 ' + (entry.index + 1) + ' 位')" @click="openSig(entry)">
+                      <img :src="entry.image" :alt="(entry.name || group.roleLabel) + '的签名'">
+                      <span>{{ entry.name || '第 ' + (entry.index + 1) + ' 位' }}</span>
+                    </button>
+                    <button type="button" class="m-sign-remove" :aria-label="'移除 ' + (entry.name || group.roleLabel) + ' 的签名'" @click="removeSig(entry)"><m-icon name="x" :size="11"/></button>
+                  </div>
+                  <button type="button" class="m-sign-add" :aria-label="'为' + group.roleLabel + '添加签名'" @click="openSig(group.next)"><m-icon name="pen" :size="15"/>{{ group.entries.length ? '继续签字' : '点击签字' }}</button>
+                </div>
               </div>
             </div>
           </section>

@@ -321,7 +321,7 @@ def test_word_archive_row_heights_auto_grow_and_photos_fit_cells(tmp_path, monke
     assert set(re.findall(r'w:hRule="([^"]+)"', tpl_xml)) <= {"atLeast"}
 
     doc = Document(str(out))
-    nc_table = doc.tables[1]
+    nc_table = doc.tables[2]
     assert len(nc_table.columns) == 3
     # 表头两行展示且不挤在单行；含状态与左右内边距
     header_text = nc_table.rows[0].cells[0].text

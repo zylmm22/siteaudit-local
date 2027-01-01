@@ -28,8 +28,14 @@
   };
 
   Object.assign(M.options.computed, {
+    signGroups() {
+      return this.record ? M.signatureGroups(this.record) : [];
+    },
+    signSlots() {
+      return this.record ? M.allSignatureSlots(this.record) : [];
+    },
     signedCount() {
-      return this.roles.filter((r) => !!this.sigImage(r.key) || !!this.sigText(r.key)).length;
+      return this.signSlots.filter((slot) => !!slot.image).length;
     },
   });
 
@@ -38,8 +44,19 @@
     this._onOffline = () => this.onOffline();
     this._onVis = () => this.onVisibility();
     this._onPageHide = () => this.onPageHide();
+    this._onResize = () => {
+      if (!this.sigOpen) return;
+      clearTimeout(this._sigResizeTimer);
+      this._sigResizeTimer = setTimeout(() => {
+        if (!this.sigOpen || !this.$refs.sigCanvas) return;
+        this.sigInitial = this.sigHasStroke ? this.$refs.sigCanvas.toDataURL('image/png') : this.sigInitial;
+        this.initSigCanvas();
+      }, 180);
+    };
     window.addEventListener('online', this._onOnline);
     window.addEventListener('offline', this._onOffline);
+    window.addEventListener('resize', this._onResize);
+    window.addEventListener('orientationchange', this._onResize);
     document.addEventListener('visibilitychange', this._onVis);
     window.addEventListener('pagehide', this._onPageHide);
     this.shareSupported = !!(navigator.canShare && navigator.share);
@@ -49,9 +66,12 @@
   M.options.beforeUnmount = function () {
     window.removeEventListener('online', this._onOnline);
     window.removeEventListener('offline', this._onOffline);
+    window.removeEventListener('resize', this._onResize);
+    window.removeEventListener('orientationchange', this._onResize);
     document.removeEventListener('visibilitychange', this._onVis);
     window.removeEventListener('pagehide', this._onPageHide);
     if (this._saveTimer) clearTimeout(this._saveTimer);
+    if (this._sigResizeTimer) clearTimeout(this._sigResizeTimer);
     if (this.record && this.taskMeta && this.taskMeta.dirty) this.persistNow();
     this.clearPhotoUrls();
   };

@@ -92,6 +92,10 @@ try {
   const sid = (await send('Target.attachToTarget', { targetId: target.targetId, flatten: true })).sessionId;
   await send('Runtime.enable', {}, sid);
   await send('Page.enable', {}, sid);
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 390, height: 844, deviceScaleFactor: 1, mobile: true,
+    screenOrientation: { type: 'portraitPrimary', angle: 0 },
+  }, sid);
   const evaluate = async (expression) => {
     const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true }, sid);
     if (r.exceptionDetails) throw new Error('页面脚本求值失败：' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text));
@@ -104,10 +108,60 @@ try {
   // 1) 初始渲染
   const init = await evaluate(`(() => ({
     items: document.querySelectorAll('.m-item').length,
-    signs: document.querySelectorAll('.m-sign-done').length,
+    signs: document.querySelectorAll('.m-sign-entry').length,
+    groups: document.querySelectorAll('.m-sign-slot').length,
+    nextLeader: !!document.querySelector('[data-add-role="leader"]'),
+    noPlaceholder: !document.querySelector('.m-sign-preview[data-slot-name="王组长"]'),
+    statAligned: Array.from(document.querySelectorAll('.m-top-pill')).every((pill) => {
+      const box = pill.getBoundingClientRect();
+      const center = box.top + box.height / 2;
+      return Array.from(pill.children).every((child) => {
+        const rect = child.getBoundingClientRect();
+        if (!rect.width || !rect.height) return true;
+        return Math.abs(rect.top + rect.height / 2 - center) <= 1.5;
+      });
+    }),
+    statOffsets: Array.from(document.querySelectorAll('.m-top-pill')).map((pill) => {
+      const box = pill.getBoundingClientRect();
+      const center = box.top + box.height / 2;
+      return Array.from(pill.children).map((child) => {
+        const rect = child.getBoundingClientRect();
+        if (!rect.width || !rect.height) return 0;
+        return Number((rect.top + rect.height / 2 - center).toFixed(2));
+      });
+    }),
+    compactRows: Array.from(document.querySelectorAll('.m-sign-slot')).every((slot) => slot.getBoundingClientRect().height <= 125),
+    clearContained: Array.from(document.querySelectorAll('.m-sign-entry')).every((entry) => {
+      const box = entry.getBoundingClientRect();
+      const clear = entry.querySelector('.m-sign-remove').getBoundingClientRect();
+      return clear.left >= box.left && clear.right <= box.right + 0.5 && clear.top >= box.top && clear.bottom <= box.bottom + 0.5;
+    }),
+    noHorizontalOverflow: document.documentElement.scrollWidth <= window.innerWidth + 1,
     nc: document.querySelectorAll('.m-nc').length,
   }))()`);
-  check('初始渲染出检查项与已签手写图', init.items > 0 && init.signs === 1 && init.nc >= 2, init);
+  check('初始只渲染已完成的签名与四个紧凑签字栏，不预占未签姓名',
+    init.items > 0 && init.signs === 1 && init.groups === 4 && init.nextLeader && init.noPlaceholder && init.statAligned && init.compactRows && init.clearContained && init.noHorizontalOverflow && init.nc >= 2, init);
+
+  const warning = await evaluate(`(async () => {
+    const tip = document.createElement('div');
+    tip.className = 'm-sw-tip';
+    tip.style.width = '350px';
+    tip.innerHTML = '<span class="m-icon" aria-hidden="true">!</span><button type="button" class="m-sw-tip-text" aria-expanded="false"><span>当前浏览器不支持 Service Worker，断网后可能无法从桌面重新打开本页。请使用 HTTPS 地址打开并刷新，或完成当前任务后立即导出回传文件。</span></button><button type="button" class="m-sw-tip-close">×</button>';
+    document.querySelector('.m-main').prepend(tip);
+    const text = tip.querySelector('.m-sw-tip-text span');
+    const collapsedHeight = tip.getBoundingClientRect().height;
+    const collapsedTruncated = text.scrollWidth > text.clientWidth;
+    tip.classList.add('expanded');
+    tip.querySelector('.m-sw-tip-text').setAttribute('aria-expanded', 'true');
+    await new Promise((r) => requestAnimationFrame(r));
+    const expandedHeight = tip.getBoundingClientRect().height;
+    const expanded = getComputedStyle(text).whiteSpace === 'normal' && text.scrollWidth <= text.clientWidth + 1;
+    tip.remove();
+    return { collapsedHeight, expandedHeight, collapsedTruncated, expanded };
+  })()`);
+  check('黄色离线警告默认单行截断，展开后显示全文且高度按内容增长',
+    warning.collapsedTruncated && warning.expanded && warning.expandedHeight > warning.collapsedHeight + 10,
+    warning);
 
   // 2) 满分 >10 的检查项：在输入框改分后，卡片标题的得分同步刷新
   const score = await evaluate(`(async () => {
@@ -181,8 +235,8 @@ try {
   const unchanged = await evaluate(`(async () => {
     const orig = URL.createObjectURL.bind(URL);
     URL.createObjectURL = (b) => { if (b && b.type === 'application/json') window.__lastBlob = b; return orig(b); };
-    const origImg = document.querySelector('.m-sign-main[data-role="leader"] img').getAttribute('src');
-    document.querySelector('.m-sign-main[data-role="leader"]').click();
+    const origImg = document.querySelector('.m-sign-preview[data-slot-role="leader"][data-slot-index="0"] img').getAttribute('src');
+    document.querySelector('.m-sign-preview[data-slot-role="leader"][data-slot-index="0"]').click();
     await new Promise((r) => setTimeout(r, 900));
     const enabled = !document.getElementById('sigApply').disabled;
     document.getElementById('sigApply').click();
@@ -194,25 +248,26 @@ try {
     const rec = JSON.parse(await window.__lastBlob.text());
     const withData = rec.nc_records.find((n) => (n.photos_before || []).some((p) => p.data));
     return {
-      enabled, origImg, leader: rec.meta.signatures.leader, baseline: rec.meta.signature_baseline,
+      enabled, origImg, leader: rec.meta.signature_images.leader[0], leaderNames: rec.meta.signatures.leader, baseline: rec.meta.signature_baseline,
       ncCount: rec.nc_records.length, photoJpeg: !!(withData && withData.photos_before[0].data.indexOf(${JSON.stringify(JPEG_PREFIX)}) === 0),
       hasSigImages: 'signature_images' in rec.meta,
     };
   })()`);
   const base = unchanged.baseline || {};
+  const baseLeader = Array.isArray(base.leader) ? base.leader[0] : base.leader;
   check('未落笔点确认保存：导出签名仍是原图（未重编码）',
-    unchanged.enabled && unchanged.leader === unchanged.origImg && base.leader === sha256(unchanged.leader) && base.auditee === '' && base.leader !== '',
-    { enabled: unchanged.enabled, sameAsOriginal: unchanged.leader === unchanged.origImg, baselineMatches: base.leader === sha256(unchanged.leader) });
-  check('导出回传 JSON 含新 NC、照片数据与四个角色的基线，不含 signature_images',
-    unchanged.ncCount === created.after && unchanged.photoJpeg && !unchanged.hasSigImages && ['leader', 'deputy', 'members', 'auditee'].every((k) => k in base),
+    unchanged.enabled && unchanged.leader === unchanged.origImg && unchanged.leaderNames === '李组长、王组长' && baseLeader === sha256(unchanged.leader) && base.auditee === '' && baseLeader !== '',
+    { enabled: unchanged.enabled, sameAsOriginal: unchanged.leader === unchanged.origImg, baselineMatches: baseLeader === sha256(unchanged.leader) });
+  check('导出回传 JSON 含新 NC、照片数据、多人签名与四个角色的基线',
+    unchanged.ncCount === created.after && unchanged.photoJpeg && unchanged.hasSigImages && ['leader', 'deputy', 'members', 'auditee'].every((k) => k in base),
     { ncCount: unchanged.ncCount, photoJpeg: unchanged.photoJpeg, baselineRoles: Object.keys(base) });
 
-  // 8) 落笔重签组长后导出：签名与基线不同
+  // 8) 两位组长分别落笔：第一位重签、第二位新签，互不覆盖
   const redrawn = await evaluate(`(async () => {
     const orig = URL.createObjectURL.bind(URL);
     URL.createObjectURL = (b) => { if (b && b.type === 'application/json') window.__lastBlob = b; return orig(b); };
     document.getElementById('finishBack').click();
-    document.querySelector('.m-sign-main[data-role="leader"]').click();
+    document.querySelector('.m-sign-preview[data-slot-role="leader"][data-slot-index="0"]').click();
     await new Promise((r) => setTimeout(r, 900));
     const cv = document.getElementById('sigCanvas');
     const rc = cv.getBoundingClientRect();
@@ -222,16 +277,67 @@ try {
     const enabled = !document.getElementById('sigApply').disabled;
     document.getElementById('sigApply').click();
     await new Promise((r) => setTimeout(r, 500));
+    document.querySelector('[data-add-role="leader"]').click();
+    await new Promise((r) => setTimeout(r, 900));
+    const cv2 = document.getElementById('sigCanvas');
+    const rc2 = cv2.getBoundingClientRect();
+    const fire2 = (type, x, y) => cv2.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 2, pointerType: 'touch', clientX: rc2.left + x, clientY: rc2.top + y }));
+    fire2('pointerdown', 55, 95); fire2('pointermove', 145, 35); fire2('pointermove', 225, 105); fire2('pointerup', 225, 105);
+    await new Promise((r) => setTimeout(r, 150));
+    const enabled2 = !document.getElementById('sigApply').disabled;
+    document.getElementById('sigApply').click();
+    await new Promise((r) => setTimeout(r, 500));
+    const entryBoxes = Array.from(document.querySelectorAll('.m-sign-entry')).map((el) => el.getBoundingClientRect());
+    const horizontalOrder = entryBoxes.length === 2
+      && Math.abs(entryBoxes[0].top - entryBoxes[1].top) <= 1
+      && entryBoxes[0].left < entryBoxes[1].left;
     document.getElementById('btnFinish').click();
     await new Promise((r) => setTimeout(r, 400));
     document.getElementById('btnExportReturn').click();
     await new Promise((r) => setTimeout(r, 600));
     const rec = JSON.parse(await window.__lastBlob.text());
-    return { enabled, leader: rec.meta.signatures.leader, baseLeader: rec.meta.signature_baseline.leader };
+    return {
+      enabled: enabled && enabled2,
+      leaders: rec.meta.signature_images.leader,
+      leaderNames: rec.meta.signatures.leader,
+      baseLeader: Array.isArray(rec.meta.signature_baseline.leader) ? rec.meta.signature_baseline.leader[0] : rec.meta.signature_baseline.leader,
+      horizontalOrder,
+    };
   })()`);
-  check('落笔重签后导出：新签名与下发基线不同',
-    redrawn.enabled && redrawn.leader.indexOf(PNG_PREFIX) === 0 && sha256(redrawn.leader) !== redrawn.baseLeader,
-    { enabled: redrawn.enabled, png: redrawn.leader.indexOf(PNG_PREFIX) === 0, differsFromBaseline: sha256(redrawn.leader) !== redrawn.baseLeader });
+  check('两位组长独立签字并导出：一张重签、一张新签，姓名顺序保持不变',
+    redrawn.enabled && redrawn.horizontalOrder && redrawn.leaderNames === '李组长、王组长' && redrawn.leaders.length === 2 && redrawn.leaders.every((x) => x.indexOf(PNG_PREFIX) === 0) && sha256(redrawn.leaders[0]) !== redrawn.baseLeader && sha256(redrawn.leaders[1]) !== '',
+    { enabled: redrawn.enabled, horizontalOrder: redrawn.horizontalOrder, count: redrawn.leaders && redrawn.leaders.length, firstDiffers: redrawn.leaders && sha256(redrawn.leaders[0]) !== redrawn.baseLeader, secondSigned: redrawn.leaders && sha256(redrawn.leaders[1]) !== '' });
+
+  // 9) 竖屏落笔后旋转为横屏：画布重排为宽幅，已落笔内容仍可保存。
+  const landscape = await evaluate(`(async () => {
+    document.getElementById('finishBack').click();
+    document.querySelector('.m-sign-preview[data-slot-role="leader"][data-slot-index="0"]').click();
+    await new Promise((r) => setTimeout(r, 900));
+    const cv = document.getElementById('sigCanvas');
+    const rc = cv.getBoundingClientRect();
+    const fire = (type, x, y) => cv.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 9, pointerType: 'touch', clientX: rc.left + x, clientY: rc.top + y }));
+    fire('pointerdown', 45, 75); fire('pointermove', 130, 35); fire('pointerup', 130, 35);
+    return { ready: !document.getElementById('sigApply').disabled };
+  })()`);
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 844, height: 390, deviceScaleFactor: 1, mobile: true,
+    screenOrientation: { type: 'landscapePrimary', angle: 90 },
+  }, sid);
+  await sleep(600);
+  const landscapeLayout = await evaluate(`(() => {
+    const canvas = document.getElementById('sigCanvas').getBoundingClientRect();
+    const actions = document.querySelector('.m-sig-actions').getBoundingClientRect();
+    return {
+      ready: !document.getElementById('sigApply').disabled,
+      width: canvas.width, height: canvas.height,
+      separated: canvas.right <= actions.left + 0.5,
+      actionsVisible: actions.width > 0 && actions.height > 0 && actions.bottom <= window.innerHeight + 1,
+      noHorizontalOverflow: document.documentElement.scrollWidth <= window.innerWidth + 1,
+    };
+  })()`);
+  check('竖屏落笔后旋转横屏：画布保持签名并按横屏重排',
+    landscape.ready && landscapeLayout.ready && landscapeLayout.width > landscapeLayout.height && landscapeLayout.separated && landscapeLayout.actionsVisible && landscapeLayout.noHorizontalOverflow,
+    { beforeRotate: landscape, afterRotate: landscapeLayout });
 
   check('整个流程无页面脚本异常', pageErrors.length === 0, pageErrors);
 } catch (e) {

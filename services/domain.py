@@ -31,6 +31,7 @@ RECORD_STATUSES = ("draft", "completed", "closed")
 SEVERITIES = ("一般", "严重", "观察项")
 ONSITE_RESULTS = ("pending", "closed", "open")
 DATA_IMAGE_PREFIX = "data:" + "image/"
+SIGNATURE_ROLES = ("leader", "deputy", "members", "auditee")
 
 DECISION_LABELS = {"pending": "待评审", "accepted": "接受关闭", "rejected": "驳回重改"}
 STATUS_LABELS = {"draft": "草稿", "completed": "已完成", "closed": "已归档"}
@@ -59,6 +60,20 @@ def _text(value: Any) -> str:
     if value is None:
         return ""
     return str(value).strip()
+
+
+def signature_image_list(value: Any) -> list[str]:
+    """把单签字符串或多签数组统一成按签字人顺序排列的图片列表。"""
+    values = [value] if isinstance(value, str) else (value if isinstance(value, list) else [])
+    return [item.strip() if isinstance(item, str) else "" for item in values]
+
+
+def signature_name_list(value: Any) -> list[str]:
+    """拆分签字栏内的多人姓名，保留输入顺序。"""
+    text = _text(value)
+    if not text or text.startswith(DATA_IMAGE_PREFIX):
+        return []
+    return [part.strip() for part in re.split(r"[、,，;；\n]+", text) if part.strip()]
 
 
 def _today_iso(today: str | None = None) -> str:
@@ -533,18 +548,21 @@ def normalize_record(record: dict, today: str | None = None) -> dict:
     raw_sigs = raw_meta.get("signatures") if isinstance(raw_meta.get("signatures"), dict) else {}
     raw_sig_imgs = raw_meta.get("signature_images") if isinstance(raw_meta.get("signature_images"), dict) else {}
     signatures: dict[str, str] = {}
-    signature_images: dict[str, str] = {}
-    for key in ("leader", "deputy", "members", "auditee"):
+    signature_images: dict[str, str | list[str]] = {}
+    for key in SIGNATURE_ROLES:
         sig_val = _text(raw_sigs.get(key))
-        img_val = raw_sig_imgs.get(key)
+        img_values = signature_image_list(raw_sig_imgs.get(key))
         # 手机端按第 2 阶段约定把手写签名 PNG 直接存入 meta.signatures[role]；
-        # 落盘到 PC 时迁移到 meta.signature_images，同时兼容文字姓名。
+        # 落盘到 PC 时迁移到 meta.signature_images，同时保留多人姓名文本。
         if isinstance(sig_val, str) and sig_val.startswith(DATA_IMAGE_PREFIX):
-            img_val = sig_val
+            img_values = [sig_val]
             sig_val = ""
         signatures[key] = sig_val
-        if isinstance(img_val, str) and img_val.startswith(DATA_IMAGE_PREFIX):
-            signature_images[key] = img_val
+        images = [img for img in img_values if isinstance(img, str) and img.startswith(DATA_IMAGE_PREFIX)]
+        raw_images = raw_sig_imgs.get(key)
+        if isinstance(raw_images, list) or (img_values and any(images)):
+            # 单个旧签名字段继续输出字符串，避免破坏已有记录；多人或带空位的列表保持原顺序。
+            signature_images[key] = img_values[0] if len(img_values) == 1 else img_values
 
     status = _text(raw_meta.get("status")) or "draft"
     if status not in RECORD_STATUSES:

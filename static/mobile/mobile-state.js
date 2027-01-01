@@ -15,6 +15,7 @@
         online: navigator.onLine,
         swReady: false,
         swMessage: '',
+        swTipExpanded: false,
         swTipDismissed: (() => { try { return sessionStorage.getItem('siteaudit_mobile_sw_tip_dismissed') === '1'; } catch (e) { return false; } })(),
         autoSaveLabel: '',
         lastSavedAt: null,
@@ -29,6 +30,7 @@
         connectScanBusy: false,
         sigOpen: false,
         sigRole: '',
+        sigIndex: 0,
         sigRoleLabel: '',
         sigInitial: '',
         sigHasStroke: false,
@@ -270,12 +272,17 @@
         const rid = record.meta.record_id;
         const sigs = record.meta.signatures || {};
         const sigImgs = record.meta.signature_images || {};
+        const nextSigImgs = {};
         M.ROLES.forEach((r) => {
-          if (!M.isDataImage(sigs[r.key]) && M.isDataImage(sigImgs[r.key])) sigs[r.key] = sigImgs[r.key];
-          if (sigs[r.key] === undefined) sigs[r.key] = '';
+          let images = M.signatureImageList(sigImgs[r.key]);
+          const legacy = sigs[r.key];
+          if (!images.some(Boolean) && M.isDataImage(legacy)) images = [legacy];
+          sigs[r.key] = M.isDataImage(legacy) ? '' : (typeof legacy === 'string' ? legacy : '');
+          if (images.some(Boolean)) nextSigImgs[r.key] = images;
         });
         record.meta.signatures = sigs;
-        delete record.meta.signature_images;
+        if (Object.keys(nextSigImgs).length) record.meta.signature_images = nextSigImgs;
+        else delete record.meta.signature_images;
         record.nc_records = record.nc_records || [];
         record.prev_unclosed_ncs = record.prev_unclosed_ncs || [];
         const photos = [];
