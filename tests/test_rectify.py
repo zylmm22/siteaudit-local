@@ -480,11 +480,11 @@ def test_word_and_pdf_archives_embed_before_after_comparison(storage, sample_tem
 
     docx_path = render_docx(rec, storage, tmp_path / "final.docx")
     doc = Document(str(docx_path))
-    assert len(doc.tables) == 4
-    main = doc.tables[1]
+    assert len(doc.tables) == 3
+    main = doc.tables[0]
     assert len(main.rows) == len(sample_template["items"]) + 2  # 主表结构保持原表
     assert [c.text for c in main.rows[0].cells][:2] == ["序号", "分值\n（0-5）"]
-    nc_table = doc.tables[2]
+    nc_table = doc.tables[1]
     assert len(nc_table.columns) == 3
     texts = [[c.text for c in row.cells] for row in nc_table.rows]
     # 每张 NC 5 行：头部 / 不符合事实 / 整改前后对比照片 / 整改情况 / 评审结论

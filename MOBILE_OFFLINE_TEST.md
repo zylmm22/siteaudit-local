@@ -136,7 +136,7 @@ HTTPS 服务：https://127.0.0.1:8443  （手机 PWA 需要）
 
 - 滚动到“现场签字确认”，点击某类角色下的 **点击签字 / 继续签字** → 全屏签名板；
 - 用手指在白色区域手写签名；点 **重写** 可清空，点 **确认保存** 后透明底 PNG（Base64）写入本机并回显缩略图；
-- 同一角色可继续追加多人签名，已有签名可单独点击重签或清除；姓名按任务中该角色的顺序对应签字位；
+- 同一角色可继续追加多人签名，已有签名可单独点击重签或清除；每个签字人按稳定 `id` 绑定姓名与图片（`meta.signers[role]`），清除已录姓名的签名会保留为待签位，继续签字优先补待签位；
 - 可继续为副组长、成员、被检查人签名。刷新后每个人的签名图片与姓名对应关系保持不变。
 
 ### 7.5 断网刷新持久化验证（关键）
@@ -155,7 +155,7 @@ HTTPS 服务：https://127.0.0.1:8443  （手机 PWA 需要）
 
 1. 点击 **导出 GCJL-2026-001_mobile.zip**。
 2. 浏览器下载 `GCJL-2026-001_mobile.zip`，内含：
-   - `record.json`（完整记录，`meta.signatures` 保存姓名，`meta.signature_images` 保存单个或按序多个 PNG data URL；`photos_before` 等指向 `images/...`）；
+   - `record.json`（完整记录，`meta.signers[role]` 保存 `[{id, name, image}]` 规范数据并回写 `meta.signatures` / `meta.signature_images` 兼容镜像；`photos_before` 等指向 `images/...`）；
    - `images/*.jpg`（压缩后的 NC 整改前照片与上期复查照片）。
 3. 通过微信/数据线把 ZIP 传到 PC。
 4. 在 PC 工作台顶部点击 **导入手机数据包**（按钮带手机图标），选择该 ZIP。
@@ -196,10 +196,10 @@ HTTPS 服务：https://127.0.0.1:8443  （手机 PWA 需要）
 - 上期复查选择“已落实整改”+ 拍照；
 - 子项不符合 → 自动生成 NC → 填写描述/严重程度/责任信息/快捷期限 → 连拍两张 3000×2000 与 2000×2600 大图，IndexedDB 中压缩为 1600×1067（23KB）与 1231×1600（38KB）JPEG；
 - 大项 1 给 3 分、大项 2 全选符合得 5 分，总分 8/100；
-- 组长与被检查人手写签名，`meta.signatures` 保留姓名，`meta.signature_images` 存对应 PNG data URL；
+- 组长与被检查人手写签名，`meta.signers` 对应签字人条目保存姓名与 PNG data URL，`meta.signatures` / `meta.signature_images` 同步为兼容镜像；
 - 开启离线并刷新：任务、NC、照片缩略图、签名、上期复查全部保留；离线继续修改并自动保存；
 - 飞行模式下导出 `GCJL-2026-001_mobile.zip`（record.json + 3 张 images/*.jpg）；
-- 恢复网络通道 A 回传成功，PC 端记录自动更新（签名迁移至 `meta.signature_images`、照片落盘、上期复查结果与照片保存、总分 8/100）；
+- 恢复网络通道 A 回传成功，PC 端记录自动更新（按签字人 id 合并 `meta.signers`、照片落盘、上期复查结果与照片保存、总分 8/100）；
 - PC 导出 Word（22 行主表、4 个图片 drawing：2 签名 + 2 现场照片）与 PDF（5 页）；
 - PC 工作台手动导入同一 ZIP 成功；手机端用本地 jsQR 识别 PC 二维码截图并重新拉取任务成功。
 

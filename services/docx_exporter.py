@@ -5,8 +5,8 @@
 - 末尾自动追加《附件：不符合项（NC）及整改闭环追踪表》：
   每张 NC 以“整改前照片（左）| 整改后照片（右）”并排嵌入同一行两个单元格，
   同时展示责任部门/人、期限、问题描述、整改措施、完成日期、责任方签字图片（或文字）与评审闭环信息；
-- 支持四个签字角色按签字人分别保存的手写签名图片（meta.signature_images），
-  签名表按实际人数动态增行，没有图片的签字位回退为姓名文字；
+- 签字区沿用原始检查表版式（组长/副组长同一行左右分布、成员单独一行、表尾右侧被检查人），
+  同一角色多位签字人按顺序把签名图片内嵌在对应标签后，未手写姓名的待签位回退为文字；
 - 支持 NC 整改前后照片嵌入与上期遗留 NC 复查表。
 """
 from __future__ import annotations
@@ -14,8 +14,9 @@ from __future__ import annotations
 from io import BytesIO
 from pathlib import Path
 
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Cm
+from docx.shared import Cm, Pt
 from docxtpl import DocxTemplate, InlineImage
 from PIL import Image
 
@@ -49,6 +50,79 @@ def _signature_value(tpl: DocxTemplate, data_url: str, width_cm: float, keepaliv
         return InlineImage(tpl, bio, width=Cm(width_cm))
     except Exception:
         return None
+
+
+SIG_FONT_LATIN = "Times New Roman"
+SIG_FONT_CN = "宋体"
+SIG_IMAGE_HEIGHT_CM = 0.75
+
+
+def _style_sig_run(run, size: float) -> None:
+    run.font.name = SIG_FONT_LATIN
+    run.font.size = Pt(size)
+    rpr = run._r.get_or_add_rPr()
+    rfonts = rpr.find(qn("w:rFonts"))
+    if rfonts is None:
+        rfonts = OxmlElement("w:rFonts")
+        rpr.insert(0, rfonts)
+    rfonts.set(qn("w:ascii"), SIG_FONT_LATIN)
+    rfonts.set(qn("w:hAnsi"), SIG_FONT_LATIN)
+    rfonts.set(qn("w:eastAsia"), SIG_FONT_CN)
+    rfonts.set(qn("w:cs"), SIG_FONT_LATIN)
+
+
+def _append_signer_content(paragraph, slots: list[dict], size: float, keepalive: list) -> None:
+    """在签字标签后按签字人顺序内嵌签名图；没有可解码图片的（待签/文字兜底）写成姓名。"""
+    prev_text = False
+    for slot in slots:
+        name = (slot.get("name") or "").strip()
+        image = slot.get("image") or ""
+        picture = None
+        if isinstance(image, str) and image.startswith("data:" + "image/"):
+            png = _data_url_to_png(image)
+            if png:
+                picture = BytesIO(png)
+        if picture is not None:
+            spacer = paragraph.add_run(" ")
+            _style_sig_run(spacer, size)
+            try:
+                paragraph.add_run().add_picture(picture, height=Cm(SIG_IMAGE_HEIGHT_CM))
+                keepalive.append(picture)
+                prev_text = False
+                continue
+            except Exception:
+                spacer._r.getparent().remove(spacer._r)
+        if name:
+            run = paragraph.add_run(("、" if prev_text else " ") + name)
+            _style_sig_run(run, size)
+            prev_text = True
+
+
+def _fill_signature_sections(doc, ctx: dict, keepalive: list) -> None:
+    """把各角色签字人填回原始版式的签字位置（保持不变原有标签、对齐与 Tab 位置）。"""
+    by_role: dict[str, list[dict]] = {}
+    for slot in ctx.get("signature_slots") or []:
+        by_role.setdefault(slot.get("role") or "", []).append(slot)
+    for paragraph in doc.paragraphs:
+        text = paragraph.text or ""
+        if "检查组组长签字：" in text and "检查组副组长签字：" in text:
+            paragraph.clear()
+            run = paragraph.add_run("检查组组长签字：")
+            _style_sig_run(run, 12)
+            _append_signer_content(paragraph, by_role.get("leader") or [], 12, keepalive)
+            run = paragraph.add_run("\t检查组副组长签字：")
+            _style_sig_run(run, 12)
+            _append_signer_content(paragraph, by_role.get("deputy") or [], 12, keepalive)
+        elif text.startswith("检查组成员签字："):
+            paragraph.clear()
+            run = paragraph.add_run("检查组成员签字：")
+            _style_sig_run(run, 12)
+            _append_signer_content(paragraph, by_role.get("members") or [], 12, keepalive)
+        elif text.startswith("被检查人签字："):
+            paragraph.clear()
+            run = paragraph.add_run("被检查人签字：")
+            _style_sig_run(run, 11)
+            _append_signer_content(paragraph, by_role.get("auditee") or [], 11, keepalive)
 
 
 def _fit_image_cm(w_px: int, h_px: int, max_w_cm: float, max_h_cm: float) -> tuple[float, float]:
@@ -146,22 +220,6 @@ def render_docx(
         ctx = build_document_context(record)
         keepalive: list = []
 
-        # ---- 多人签名表：每行两格，行数随实际签字位数量变化（图片优先，姓名兜底）
-        signature_rows: list[list[dict]] = []
-        signature_cells: list[dict] = []
-        for slot in ctx.get("signature_slots") or []:
-            name = slot.get("name") or ""
-            label = slot.get("role_label") or ""
-            caption = f"{label}签字：" if not name else f"{label} · {name} 签字："
-            img = _signature_value(tpl, slot.get("image") or "", 2.8, keepalive)
-            signature_cells.append({"caption": caption, "image": img if img is not None else name})
-        for index in range(0, len(signature_cells), 2):
-            row = signature_cells[index : index + 2]
-            if len(row) == 1:
-                row.append({"caption": "", "image": ""})
-            signature_rows.append(row)
-        ctx["signature_rows"] = signature_rows
-
         # ---- NC 整改前后对比照片（左前 / 右后并排；按比例限制在 5.8×5.0cm 内，行高 atLeast 自适应）与责任方电子签名图片
         for nc in ctx["ncs"]:
             nc["before_imgs"] = _photos_to_inline(tpl, nc.get("before_photos", []), storage, max_w_cm=5.8, max_h_cm=5.0, keepalive=keepalive)
@@ -178,6 +236,7 @@ def render_docx(
             p["onsite_photo_img"] = _photo_grid_inline(tpl, p.get("onsite_photos") or [], storage, max_w_cm=3.6, max_h_cm=4.0, keepalive=keepalive) or ""
 
         tpl.render(ctx)
+        _fill_signature_sections(tpl.docx, ctx, keepalive)
         _normalize_row_heights(tpl.docx)
         tpl.save(str(output_path))
         if not output_path.exists() or output_path.stat().st_size == 0:

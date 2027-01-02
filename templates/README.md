@@ -22,7 +22,7 @@
 | `{{ record_id }}` | 记录编号 `GCJL-2026-001` |
 | `{%tr for row in signature_rows %}` … `{%tr endfor %}` | 多人签名表行循环；每行两格，行数随四个角色的实际签字人数自动变化 |
 | `{{ row[0].caption }}` / `{{ row[0].image }}`（及 `row[1]`） | 单个签字位的角色/姓名说明与手写图片（无图片时为姓名文字） |
-| `{{ title }}` | 最终报告标题：优先 `meta.document_title`（新建任务时可编辑），旧记录缺失时按 `title_prefix` + 模板规则回退生成 |
+| `{{ title }}` | 报告标题：优先 `meta.document_title`（记录页头可就地修改，默认随受检对象与模板规则自动生成），旧记录缺失时按 `title_prefix` + 模板规则回退生成 |
 | `{%tr for item in items %}` … `{%tr endfor %}` | 主表数据行循环；**必须独占一行**（当前放在首列，整行会被 docxtpl 移除） |
 | `{{ item.item_no }}` | 序号 |
 | `{{ item.score }}` | 得分 |

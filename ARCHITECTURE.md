@@ -49,7 +49,7 @@ SiteAudit Local 是生产现场过程监督检查与不符合项（NC）整改�
 | 手机端上期未闭环问题复查专区（已落实/仍未落实 + 说明 + 拍照） | 已实现 | `mobile-template.js`、`mobile-check.js`、`domain.py`（`onsite_review.photos`） |
 | 手机端通道 A 局域网回传 + 通道 B 离线导出 `record_id_mobile.zip` | 已实现 | `mobile-sign-finish.js` |
 | PC 工作台“导入手机数据包 (.zip)”备用通道 | 已实现 | `dashboard.js`、`api.js` |
-| 多人签名同步：`meta.signatures[role]` 保留按序姓名，`meta.signature_images[role]` 保存同序 PNG data URL/空位；兼容旧单签字符串 | 已实现 | `services/domain.py`、`services/mobile_sync.py`、`services/presentation.py` |
+| 多人签名同步：`meta.signers[role]` 是唯一事实来源，按签字人保存 `{id, name, image}`（含未手写的待签姓名）；回传带 `signature_manifest` 按 id 三方合并，`signatures` / `signature_images` 仅作旧读取方镜像 | 已实现 | `services/domain.py`、`services/mobile_sync.py`、`services/presentation.py`、`static/js/utils.js`、`static/mobile/mobile-utils.js` |
 
 ### 第 3 阶段已实现（详见第 16 节与 `AI_OFFLINE_TEST.md`）
 
@@ -166,7 +166,7 @@ SiteAudit Local 是生产现场过程监督检查与不符合项（NC）整改�
 │   │   ├── dashboard.css               # 工作台、模板工作室、模板可编辑预览
 │   │   ├── editor.css                  # 记录编辑器、CARA NC 卡片、签名板、灯箱
 │   │   ├── mobile-entry.css            # 扫码按钮、二维码弹窗、手机 CA 下载提示
-│   │   ├── ai.css                      # 第 3 阶段：AI 状态栏、批量进度、只读参考区、照片识图按钮、超期警示条、设置弹窗
+│   │   ├── ai.css                      # 第 3 阶段：侧栏 AI 引擎卡、批量进度、只读参考区、照片识图按钮、超期警示条、设置弹窗
 │   │   ├── rectify.css                 # 第 4 阶段：视图切换标签、分发包/回执按钮、导入报告、评审对比台、同步放大弹窗、上期快速关闭
 │   │   └── responsive.css              # 1280 / 1100 / 860 / 560 断点
 │   ├── libs/                           # 第 2 阶段本地离线 JS 库（无 CDN）
@@ -195,7 +195,7 @@ SiteAudit Local 是生产现场过程监督检查与不符合项（NC）整改�
 │           ├── sa-icon.js              # 内联 SVG 图标组件（含 settings / stop / lock / cpu / zap / package / columns / zoom-in）
 │           ├── signature-pad.js        # Canvas 手写签名板（检查记录四个签字角色）
 │           ├── ai-note.js              # 第 3 阶段：浅蓝只读 AI 参考区 + 一键采纳按钮
-│           ├── ai-console.js           # 第 3 阶段：顶部 AI 状态/模型下拉/设置弹窗/批量进度与中断重试
+│           ├── ai-console.js           # 第 3 阶段：侧栏「本地 AI 识图」引擎状态卡 + 设置弹窗（组件名 AiEngine）
 │           ├── nc-card.js              # 单张 NC 卡片（事实/严重程度/照片+AI 识图/只读参考/一键采纳/责任/整改与电子签名预览/评审）
 │           ├── rectify-review.js       # 第 4 阶段：NC 整改评审对比台（列表 + 前后并排 + 同步放大 + 接受/驳回/撤回 + 闭环标记）
 │           ├── dashboard.js            # 工作台、统计、新建任务、上期归档、归档导入、手机 ZIP 导入
@@ -334,8 +334,15 @@ data/records/<record_id>.json ◄── PUT /api/records/{id}（normalize_record
     "max_total_score": 95,
     "status": "draft",
     "prev_record_id": "",
-    "signatures": { "leader": "李组长、王组长", "deputy": "", "members": "丁一、丁二", "auditee": "张工" },
-    "signature_images": { "leader": ["PNG data URL", "PNG data URL"], "members": ["PNG data URL", ""] },
+    "signers": {
+      "leader": [
+        { "id": "sg-a1b2c3d4e5f60708", "name": "李组长", "image": "PNG data URL" },
+        { "id": "sg-1122334455667788", "name": "王组长", "image": "" }
+      ],
+      "auditee": [{ "id": "sg-99aabbccddeeff00", "name": "张工", "image": "" }]
+    },
+    "signatures": { "leader": "李组长、王组长", "deputy": "", "members": "", "auditee": "张工" },
+    "signature_images": { "leader": "PNG data URL" },
     "created_at": "2026-12-22T16:45:00+08:00",
     "updated_at": "2026-12-22T16:46:00+08:00"
   },
@@ -441,7 +448,7 @@ data/records/<record_id>.json ◄── PUT /api/records/{id}（normalize_record
    - 移除仍处于 `fail` 的关联卡片时，前端会把该子项重置为 `pending`。
 6. **关闭日期**：`review.decision == "accepted"` 且未填关闭日期时，后端自动写入当天 ISO 日期；`pending`/`rejected` 会清空关闭日期。
 7. **上期遗留 NC**：新建任务时导入上期 JSON/XML 归档，`extract_unclosed_ncs()` 筛选 `review.decision != "accepted"` 的卡片，复制到 `prev_unclosed_ncs` 并附加 `source_record_id` 与 `onsite_review`；不修改上期原记录。
-8. **签名**：`meta.signatures[role]` 保存文字姓名，多人姓名用 `、,，;；` 或换行分隔并保持输入顺序。`meta.signature_images[role]` 保存同序的透明背景 PNG data URL：单签继续使用字符串，多人使用数组，空字符串表示该签字位未签；旧记录里的单字符串格式保持兼容。手机、离线任务与 PC 回传都按签字位合并，不能把多签图片再写回 `signatures` 文本字段。导出 Word/PDF 时按实际已签位置生成签名表，图片优先，未签位置仅在角色完全没有图片时以文字姓名兜底。
+8. **签名**：`meta.signers[role]` 是规范记录，每个签字人一条 `{id, name, image}`：`id` 由创建方生成并永久稳定，`name` 是该签字人的姓名（可空），`image` 是透明底 PNG data URL 或空串（已录姓名未手写的待签位）。`meta.signatures[role]`（顿号连接的姓名文本）与 `meta.signature_images[role]`（单个字符串或含空位的数组）只是 `normalize_record()` 派生的旧读取方镜像；仅有旧字段的记录/回传会按原下标迁移并以内容确定性生成 id。所有前端只增删改 `meta.signers`，按 id 重签、改名、删除，绝不再用数组下标识别签字人。导出时每个签字人（含待签姓名）各占一格，有图放图，无图只写一次姓名。
 9. **照片对象**：本机工作存档只保存 `path: images/<record_id>/<随机名>.<ext>`；导出归档包时临时附加 `data`（Base64），导入时重新落盘并去掉 `data`。支持 JPG / PNG / WEBP / BMP / GIF，单张上限 15MB（由 `config.py` 控制），Pillow 校验真实性并修正 EXIF 方向。第 3 阶段新增可选照片级字段 `ai_modes`（已运行过的识别模式列表，取值同 `AI_MODES`，去重、过滤非法值）与 `ai_updated_at`（最近识别时间）；旧记录/旧归档缺省时自动忽略。归档导入与手机回传重新落盘照片时通过 `copy_photo_ai_meta()` 保留这两个字段。
 10. **第 3 阶段 AI 字段（均为可选、向后兼容）**：
    - `checklist_items[].photos`：检查项级现场照片数组（默认 `[]`），允许未判为“不符合”的检查项（如核查设备合格证、计量标签、温湿度仪表）拍照并运行 AI 识图；上传仍走 `POST /api/records/{id}/photos?kind=item`，由前端挂到 `item.photos` 后 PUT 保存。
@@ -458,7 +465,7 @@ data/records/<record_id>.json ◄── PUT /api/records/{id}（normalize_record
    - 检查项与 NC 的 AI 字段、照片 `ai_modes/ai_updated_at`、`meta.signature_images` 等均保持第 1~3 阶段约定，第 4 阶段未修改其语义。
 12. **标题元数据与旧记录兼容（修复 5）**：
    - 模板 `template_name` / `title_template` 在新建记录时写入 `meta.template_name` / `meta.title_template` / `meta.template_id`；规则定义统一在 `services/title_rules.py`，前端镜像为 `static/js/utils.js`（`SA.buildTitle / SA.documentTitle / SA.composeTitle`）与 `static/mobile/mobile-utils.js`（`M.buildTitle / M.documentTitle`）。
-   - `meta.document_title`：最终报告标题（所见即所得），新建时若 `POST /api/records` 传入 `document_title` 则直接采用，否则按 `template_name` + `title_template` + `title_prefix` 自动生成。PC 新建任务弹窗会实时显示建议标题，用户可直接编辑最终标题；手动修改后即使再改受检对象/模板，只要 `titleTouched` 为真就保留人工标题，也可点击“按规则重新生成”恢复建议值。编辑页元信息卡提供最终标题输入框与“按规则重新生成”按钮，并显示当前模板的名称/标题格式提示。
+   - `meta.document_title`：报告标题，唯一展示与导出字段。新建时若 `POST /api/records` 传入 `document_title` 则直接采用，否则按 `template_name` + `title_template` + `title_prefix` 自动生成。PC 新建任务弹窗只读预览自动生成的报告标题；进入记录页后，报告标题就是页头大标题，可直接就地修改（`onTitleEdit/onTitleBlur`）。修改「受检对象」时，未手动改过的标题随 `SA.composeTitle()` 自动更新（`onPrefixInput`）；手动改过标题后保留人工标题并显示「标题恢复自动」（`resetTitle`）。不再有单独的“最终报告标题”表单行或“按规则重新生成”按钮。后端 `document_title` 优先保存与旧记录回退逻辑保持不变。
    - 展示统一取 `meta.document_title`：工作台列表（`summarize_record` 返回 `title` 与 `template_name`）、记录编辑页标题、手机端任务标题（`M.documentTitle(meta)`）、手机端本机缓存任务列表、Word/PDF 导出（`presentation.build_document_context().title`）、整改 HTML 标题（`services/rectify_export.py`）均优先使用该字段。
    - **旧记录兼容**：旧记录 JSON 没有 `document_title`（或为空）时，`normalize_record()` 不报错，使用原有规则回退：若 `meta.template_name` 为空（旧记录未保存模板元数据）则按第 1 阶段 `build_title(title_prefix)` 智能后缀生成（如 `品质部过程监督检查记录`），并保留 `template_name=""` 不虚构模板信息；再次保存后即写入推导出的 `document_title`。旧模板文件缺少 `template_name/title_template` 时自动推导后再用于新建记录；旧归档导入、XML/JSON 往返同样适用，Schema 版本仍为 `1.0`。
 
@@ -488,8 +495,9 @@ data/records/<record_id>.json ◄── PUT /api/records/{id}（normalize_record
 | `total_score` / `max_total_score` | int | 后端按 `checklist_items` 实时重算 |
 | `status` | enum | `draft` / `completed` / `closed` |
 | `prev_record_id` | string | 上期归档记录编号，可为空 |
-| `signatures` | object | `leader/deputy/members/auditee` 文字姓名 |
-| `signature_images` | object | 可选；四类角色各自的 PNG data URL 字符串或按签字人排序的数组；空字符串表示未签位，导出优先图片 |
+| `signers` | object | 规范签字人记录：`leader/deputy/members/auditee` → `[{id, name, image}]`，可含未手写的待签位；新代码唯一读写此字段 |
+| `signatures` | object | 旧读取方镜像：各角色姓名以 `、` 连接；由 `signers` 派生 |
+| `signature_images` | object | 旧读取方镜像（可选）：有图片签名时各角色为单个 PNG data URL 或按签字人顺序排列的数组（`""` 为空位）；由 `signers` 派生 |
 | `created_at` / `updated_at` | string | 本地时区 ISO 时间戳；`updated_at` 每次保存刷新 |
 
 **`checklist_items[]`**
@@ -679,10 +687,10 @@ PC 主控台默认地址：`http://127.0.0.1:8000`；手机端 HTTPS 地址：`h
 
 | 变量 | 说明 |
 |---|---|
-| `title` | 最终报告标题：优先 `meta.document_title`，旧记录缺失时按 `title_prefix` + 模板元数据回退生成 |
+| `title` | 报告标题：优先 `meta.document_title`（记录页头可就地修改，默认随受检对象与模板规则自动生成），旧记录缺失时按 `title_prefix` + 模板元数据回退生成 |
 | `check_date_cn` | `2026 年 3 月 31 日` |
 | `record_id` / `title_prefix_display` / `status_label` / `total_display` | 编号、受检对象、状态中文、`8 分（满分 100 分）` |
-| `signature_slots[]` | 按角色、姓名顺序展开的实际签字位：`role/role_label/index/name/image` |
+| `signature_slots[]` | 按角色、签字人记录顺序展开的签字位（含待签位）：`id/role/role_label/index/name/image`，`index` 仅用于展示顺序 |
 | `signature_rows[]` | Word 模板用的两列签名表行；每格包含 `caption/image`，行数随实际签字位数量变化 |
 | `items[]` | `item_no, max_score, score, item_text, record_text, resp_dept, resp_person`；`record_text` 自动拼接检查记录与关联 NC 摘要 |
 | `ncs[]` | `nc_id, header_text, description_text, review_line, measures, finish_date, resp_sign, before_imgs[], after_imgs[]` 等 |
@@ -690,7 +698,7 @@ PC 主控台默认地址：`http://127.0.0.1:8000`；手机端 HTTPS 地址：`h
 
 ### 签名与照片嵌入
 
-- `services/presentation.py::signature_slots()` 按 `signatures` 中的姓名顺序展开 `signature_images` 签字位，只展示实际已签图片；某角色完全没有图片时才输出文字姓名兜底。`docx_exporter.py` 将签字位两两排入动态签名表，`pdf_exporter.py` 用同样的签字位生成网格，每张签名以 `InlineImage(width=Cm(2.8))` 渲染。NC 责任方 `rectification.resp_sign` 若为图片 data URL，同样转 PNG 以 `InlineImage(width=Cm(2.8))` 嵌入“责任方签字：”之后；若为文字则原样输出。
+- `services/presentation.py::signature_slots()` 直接读取 `canonical_signers(meta)`，每个 `meta.signers[role]` 条目输出一格（已签图片或待签姓名），角色没有任何记录时输出一个空白占位格。`docx_exporter.py` / `pdf_exporter.py` 将签字位两两排表：有图时姓名只出现在标签里，无图/待签时标签只写“xx签字：”并在内容处写一次姓名；每张签名以 `InlineImage(width=Cm(2.8))` 渲染。NC 责任方 `rectification.resp_sign` 若为图片 data URL，同样转 PNG 以 `InlineImage(width=Cm(2.8))` 嵌入“责任方签字：”之后；若为文字则原样输出。
 - 现场照片通过 `Storage.read_photo_as_png_or_jpeg()` 统一转 JPEG（修正 EXIF 方向、压平透明通道、限制最大边 1800px）。附件对比照片在左右单元格内按比例适配到 **最大宽 5.8cm × 最大高 5.0cm**（`docx_exporter._fit_image_cm`：横图受限宽、竖图受限高，均不拉伸变形、不超出单元格），多张时在同一单元格内自动换行；照片单元格上下内边距 100 twips、左右 110 twips；字节相同的照片可能被 Word 复用为同一 media 文件，不影响显示。
 
 ---
@@ -718,14 +726,14 @@ PC 主控台默认地址：`http://127.0.0.1:8000`；手机端 HTTPS 地址：`h
   - `Dashboard`：列表/统计/新建任务弹窗/归档导入/上期归档解析；用一次性事件 `new-modal-consumed` 通知根组件清除模板预选参数，避免返回工作台时重复弹窗。
   - `TemplateStudio`：模板库与全屏可编辑预览；`addItem()` 优先补最小缺失序号；保存前做前端校验，后端再次校验。
   - `RecordEditor`：所有检查项、评分、NC 联动、照片、签名、上期复查、导出与删除。实时总分由计算属性 `totalScore/maxTotalScore` 得出，保存后与后端 `meta` 一致。第 3 阶段负责：检查项照片上传/移除、单图与批量 AI 调用（`analyzePhoto/runItemAi/runNcAi/startAiBatch/cancelAiBatch`）、`applyAiResponse`（未修改时整体采用后端规范记录；识别期间若人工又编辑则只合并 AI 字段）、超期一键转不符合（`requestConvertExpiry/convertExpiryToNc`）、检查项参考区采纳（`adoptItemAi`）。第 4 阶段新增：`reviewMode` 双视图切换（`switchMode`，AI 批量进行中禁止切换）、`generateRectifyHtml()`、`onReceiptFiles()/importReceipts(files)`（多选回执上传、`receiptReport` 导入报告、成功后自动进入评审视图）、`onReviewDecided(payload)`（评审台结论变更后自动保存并提示）、`closeRecord()`（全部关闭后标记 `meta.status='closed'`）、`confirmPrevClosed(p)`（上期遗留一键确认落实关闭）、`exportRecord` 提示改为整改闭环追踪表。
-  - `NcCard`：直接操作传入的 `nc` 嵌套对象（父子共享同一响应式对象），通过 `dirty` 事件通知父组件标记未保存；通过 `upload/remove-photo/preview/remove` 事件把 I/O 与删除逻辑留给父组件。第 3 阶段新增：`aiBusy`（当前忙碌键，禁用全部识图按钮并显示转圈）、`aiDeep` + `toggle-deep`（纸质记录深度识别开关，与检查项共享同一状态）、`ai-run` 事件把 `(nc_id, photo, mode, deep)` 交给父组件调用后端；内嵌 `ai-note-box` 只读参考区，`adoptAi()` 实现覆盖/追加到 `nc.description`。**修复 4 起**：`NcCard` 仅保留事实/严重程度/整改前照片与 AI/责任信息，原第 4 阶段的整改预览、责任方签名预览与评审折叠区已全部移除，相关操作统一由【整改评审】视图的 `RectifyReview` 承担（见 19.4）。
+  - `NcCard`：直接操作传入的 `nc` 嵌套对象（父子共享同一响应式对象），通过 `dirty` 事件通知父组件标记未保存；通过 `upload/remove-photo/preview/remove` 事件把 I/O 与删除逻辑留给父组件。第 3 阶段新增：`aiBusy`（当前忙碌键，禁用全部识图按钮并显示转圈）、`aiDeep` + `toggle-deep`（当前 NC 卡片的纸质记录深度识别开关；父组件 `RecordEditor.aiDeep` 为映射表，按 `item:<item_no>` / `nc:<nc_id>` 独立记忆，不再全表联动）、`ai-run` 事件把 `(nc_id, photo, mode, deep)` 交给父组件调用后端；内嵌 `ai-note-box` 只读参考区，`adoptAi()` 实现覆盖/追加到 `nc.description`。**修复 4 起**：`NcCard` 仅保留事实/严重程度/整改前照片与 AI/责任信息，原第 4 阶段的整改预览、责任方签名预览与评审折叠区已全部移除，相关操作统一由【整改评审】视图的 `RectifyReview` 承担（见 19.4）。
   - `RectifyReview`（第 4 阶段）：props `record / recordId / busy`；emits `dirty / decided / generate / import-files / close-record`。自行维护 `selectedId`、`compare{open,before,after,zoomed}`；左侧 NC 列表按评审状态着色，右侧并排展示 `photos_before` 与 `rectification.*`；点击任意照片打开同步放大对比弹窗（Esc / 遮罩 / × 关闭）；`accept(nc)` 置 `accepted` 并写当天 `close_date`；`reject(nc)` 要求评审意见非空；`resetDecision(nc)` 撤回为 `pending`；全部接受关闭时显示闭环横幅与【将主任务标记为已闭环】按钮。所有结论变更 emit `decided` 由父组件 `save(true)` 自动保存。
-  - `AiConsole`：顶部 AI 状态栏与设置弹窗。自行调用 `/api/ai/status`、`/api/ai/settings`；负责 RapidOCR/Ollama 指示灯、视觉模型下拉（`/api/tags` 模型，多模态分组优先）、AI 设置表单、批量进度展示（`batch` prop 由 `RecordEditor` 驱动，事件 `batch-start/batch-cancel/batch-retry/batch-dismiss` 回传）。
+  - `AiEngine`（`ai-console.js`，挂在 `index.html` 侧栏底部）：本机 AI 引擎状态卡与设置弹窗。自行调用 `/api/ai/status`、`/api/ai/settings`；显示 RapidOCR 与 Ollama 视觉模型两枚状态胶囊（悬停看详情），齿轮打开设置弹窗（经 `<teleport to="body">` 挂到页面根部，避免被侧栏布局裁切）；负责 Ollama 地址、视觉模型、超时、临期天数与两段 Prompt。批量识别不再由该组件承载，进度条/中断/重试/收起改由 `RecordEditor` 在「检查项目」标题栏下方直接渲染。
   - `AiNoteBox`：浅蓝只读参考区，展示 `ai_ocr_note` / `ai_vision_note`，逐行高亮 `lvl-expired/lvl-near/lvl-ok/lvl-warn`；只发出 `adopt({field, kind})`，不直接改人工字段。
 - **第 3 阶段前端数据流**：点击单图识图 → 若有未保存修改先 `save(true)`（会整体替换 `this.record`，因此之后一律按 `nc_id/item_no/photo_id` 重新定位）→ `POST /api/ai/analyze` → 后端写参考字段并保存 → 返回完整规范记录 → `applyAiResponse` → 参考区/照片状态刷新。批量识别由 `SA.aiPendingPhotos(record)` 生成待分析列表（`photo.ai_modes` 为空的检查项照片 + NC 整改前照片），按列表逐张 `await` 串行请求，每张完成后 `await $nextTick()` 刷新进度；`aiAbort` 在每张开始前检查，`cancelAiBatch()` 仅置位，因此当前在途照片会正常完成并保存；失败项记录 `{key,label,filename,mode,error}`，`startAiBatch(true)` 仅重跑仍处于待分析状态的失败键。
 - **未保存保护**：根组件 `beforeunload` 与 `navigate()` 会检查 `$refs.editor.dirty`；`RecordEditor.save()` 会整体替换 `this.record` 为后端规范化结果。
 - **第 4 阶段前端数据流**：点击【生成整改分发包】→ 若 `dirty` 先 `save(true)` → `POST /api/export/rectify_html/{id}` 下载 blob → `SA.triggerDownload`。点击【导入整改回执】→ 过滤 `.json/.xml` → 先保存未保存编辑 → `POST /api/records/{id}/rectify_receipts`（FormData 字段 `files` 可重复）→ 用返回的完整规范记录替换 `this.record`、展示 `receiptReport` → 若 `applied_count>0` 自动进入评审视图。评审台结论操作直接修改传入的 `nc.review` → emit `dirty` + `decided` → 父组件 `save(true)` → 后端 `normalize_record()` 自动补关闭日期/清空非 accepted 的关闭日期。**导入回执后必须整体替换 `this.record`（而不是局部改 NC），否则会与后端已落盘的规范化结果不一致。**
-- **样式文件**：按 `base.css → dashboard.css → editor.css → mobile-entry.css → ai.css → rectify.css → responsive.css` 顺序加载；设计变量集中在 `base.css` 的 `:root`。新增界面优先复用 `.btn/.input/.panel/.pill/.icon-btn/.text-btn/.modal` 等基础类；第 4 阶段评审台样式集中在 `rectify.css`（类名前缀 `review- / rcm- / rri- / pane- / editor-mode-tab / receipt-report / prev-close-btn`）。
+- **样式文件**：按 `base.css → dashboard.css → editor.css → mobile-entry.css → ai.css → rectify.css → responsive.css` 顺序加载；设计变量集中在 `base.css` 的 `:root`，全站统一使用：字体 `--font-sans / --font-display / --font-mono`；字号阶梯 `--text-2xs(11) / --text-xs(12) / --text-sm(13) / --text-md(14) / --text-lg(16) / --text-xl(18) / --text-2xl(20) / --text-3xl(24) / --text-4xl(28)`；控件高度 `--control-h(34) / --control-h-sm(30) / --control-h-xs(28) / --control-h-2xs(24)`；语义文字色 `--red-ink / --amber-ink / --green-ink / --blue-ink` 等；圆角 `--radius(8) / --radius-md(6) / --radius-ctrl(4) / --radius-pill`；顶部面板共用高度 `--editor-top-panel-h(177px)`；渐变 `--grad-accent / --grad-brand / --grad-tile / --grad-success / --grad-danger / --surface-accent`。组件 CSS 中不再写任意 px 字号或重复的品牌渐变/语义色，新增界面优先复用 `.btn/.input/.panel/.pill/.icon-btn/.text-btn/.modal` 等基础类；手机端 `static/mobile/mobile.css` 使用同源的 `--m-*` 变量（相同字体栈、强调色蓝与语义色，保留 44px+ 触控尺寸）。第 4 阶段评审台样式集中在 `rectify.css`（类名前缀 `review- / rcm- / rri- / pane- / editor-mode-tab / receipt-report / prev-close-btn`），评审概览与检查记录页的「签字确认」统一为同一白色面板表面（同边框、同阴影、同内边距，并共用 `--editor-top-panel-h: 177px` 最小高度），切换标签时顶部面板颜色与高度完全一致。**交互配色规则**：主题蓝只承担两种职责——①当前视图/弹窗的主动作（实心蓝，每屏一个，无执行条件时置灰禁用）；②被点选的导航、筛选卡、视图标签、评分、严重程度、AI 模式等中性选择（实心蓝，未选中统一中性）。绿/红/琥珀/灰只表达语义结果（符合/不符合/不适用、接受关闭/驳回、状态与告警），未选中的语义按钮同样为中性底；删除等破坏性操作仅悬停变红；禁用态一律中性灰，不保留蓝色。
 - **离线要求**：不要引入任何 CDN、Google Fonts、远程图标库；Vue 版本固定在 `static/vendor/vue.global.prod.js`。
 
 ---
@@ -822,7 +830,7 @@ python -m pytest -q
 1. **前后端规则要同步**：前端 `autoScore`/`isUntouchedNc`/NC 编号生成是体验优化，后端 `normalize_record` 才是最终结果；修改规则时两边一起改并补测试。
 2. **`this.record` 被整体替换**：`RecordEditor.save()`、`load()` 会用后端返回替换 `this.record`；上传照片前会先保存以刷新引用，再按 `nc_id` 重新查找目标卡片，避免持有旧对象。
 3. **in-DOM 模板不能自闭合**：见第 10 节。
-4. **`signature_images` 是字符串或数组**：单签沿用字符串，多签按签字人顺序存数组，空字符串表示未签位；处理前统一经 `signature_image_list()` / `SA.signatureImageValues()` 转换。`signatures` 只保存姓名，XML/JSON 导出会原样保留 `signature_images`。回传合并以任务下发时的 `signature_baseline` 指纹逐位判断，不能整角色覆盖。
+4. **签字人身份是 `meta.signers[role][].id`，不是下标**：姓名、手写图、待签状态都在同一条 `{id, name, image}` 里，改名/调序不会换人；删除已录姓名的签名只清空 `image` 留作待签位，未命名签名清除才删除条目。`meta.signatures` / `meta.signature_images` 是派生的旧镜像，仅用于旧客户端和兼容断言，新代码不要写入它们（前端通过 `syncLegacySignatures` 同步镜像）。回传优先走新协议：任务下发 `meta.signature_manifest`（按 id 的姓名与图片指纹），合并时按 id 三方合并；PC 已改过的位不被离线旧包覆盖，手机新增 id 直接追加，不撞 PC 新增的位。只有缺清单的旧回传才走 `signature_baseline` 下标兼容路径。
 5. **Word 表格标签**：`{%tr for ... %}` / `{%tr endfor %}` 必须独占一行；附件追踪表的内容行内还有 `{% for img in ... %}` 内联循环，编辑模板时不要误删。
 6. **PDF 引擎**：Linux/WSL 环境 `独立 Word COM（win32com DispatchEx）` 不可用，自动走 ReportLab；Windows 上若 Word 未激活或 COM 被占用会回退 ReportLab，可在响应头确认。需要稳定 Word 版式请确保已安装并激活 Word。
 7. **文件写入**：所有 JSON 用 UTF-8、`ensure_ascii=False`、原子替换（`storage._atomic_write_json`）；不要用系统默认编码写中文内容。
@@ -849,7 +857,7 @@ python -m pytest -q
 - `prev_unclosed_ncs` 中来自上期归档的照片在“新任务预览阶段”不复制文件；手机端复查新拍照片随任务回传并归档到当前记录 `data/images/<record_id>/`，Word/PDF 复查表以“附现场照片 N 张”文字标注（不嵌入上期复查照片）。
 - 回退 PDF 引擎的换行/分页与 Word 存在细微差异（中文标点换行等），对版式有严格逐页要求时请使用 Word 引擎导出。
 - 删除 NC 卡片中的照片只从记录移除引用，文件仍留在 `data/images/<record_id>/` 直至整条记录删除，避免误删；手机端删除照片会同时删除 IndexedDB 中 Blob。
-- 手机端 `meta.signatures` 保存姓名，`meta.signature_images` 保存按序 PNG data URL/空位；旧任务中若 `signatures` 仍是 PNG data URL，会在载入与回传时迁移。PC 与手机按签字位合并，原姓名不会再因手写签名而被清空。
+- 手机端与 PC 一样只读写 `meta.signers`（`{id, name, image}`，含已录姓名未签的待签位），`meta.signatures` / `meta.signature_images` 由 `M.syncLegacySignatures()` 派生为旧镜像；旧缓存或旧任务没有 `meta.signers` 时由 `M.ensureSigners()` 就地迁移。回传合并按签字人 id，原姓名不会再因手写签名而被清空。
 - **第 3 阶段 AI 相关限制**：
   - Ollama 与模型需用户在本机另行安装/拉取（见 `AI_OFFLINE_TEST.md`）；未启动 Ollama 时视觉隐患、纸质记录深度识别不可用，但 RapidOCR 证件核验与快速转录仍可用；所有 AI 失败都只提示错误，不阻塞人工检查、保存与导出。
   - 多模态模型识别优先使用 Ollama `/api/tags` 的 `capabilities`（含 `vision`），旧版 Ollama 无此字段时回退到名称/`details.family` 启发式；若仍有个别自定义模型未被标记，可在“AI 设置”手动填写模型名称。
@@ -903,7 +911,7 @@ python -m pytest -q
   - 检查项卡片：大项序号/状态/得分、0–5 分值点选（`max_score > 10` 用数字输入）、一键“全选符合”、子问题大号三态按钮（符合绿/不符合红/不适用灰）、不符合子项下方精简 NC 卡片（描述、严重程度、压缩拍照、责任部门/人、整改截止日期、快捷期限 3/7/15 天）、大项 `record_summary` 自动汇总。
   - 弹层：连接 PC（链接/编号输入、拍照/相册识别二维码、缓存任务列表、扫码说明）、完成与回传（通道 A/B、分享）、全屏签名板、照片灯箱、Toast。
 - 手机端照片：`<input type="file" accept="image/*" capture="environment" multiple>` 唤起系统相机；`mobile-utils.js::compressImage()` 用 `createImageBitmap`（回退 `Image`）解码 → Canvas 缩放至最长边 ≤1600px → `toBlob('image/jpeg', 0.75)` → Blob 存 IndexedDB，缩略图用 `URL.createObjectURL` 回显；不使用 `getUserMedia`。
-- 手写签名：全屏 Canvas 指针绘制（pointer events + `touch-action:none`），输出透明底 PNG `toDataURL('image/png')` 写入 `meta.signature_images[role]` 的对应签字位；`meta.signatures[role]` 保留按序姓名。每类角色可继续追加签名、单独重签或清除某一位，模板按已签位置显示缩略图与姓名。
+- 手写签名：全屏 Canvas 指针绘制（pointer events + `touch-action:none`），输出透明底 PNG `toDataURL('image/png')` 写入 `meta.signers[role]` 中对应签字人 `id` 的 `image`（`M.applySignerImage`）。每类角色可继续追加签名（先补已录姓名的待签位，再新建未命名签字位并生成新 id）、单独重签或清除某一位（`M.clearSignerImage`，有姓名的保留为待签位）；界面只显示已签缩略图与姓名。
 - 二维码：PC 用 `static/libs/qrcode.min.js` 渲染；手机端用 `static/libs/jsQR.js` 识别拍照/相册中的二维码图片并自动拉取任务。
 
 ### 15.3 手机端 IndexedDB 结构（`static/mobile/db.js`）
@@ -912,7 +920,7 @@ python -m pytest -q
 
 | 仓库 | keyPath | 值结构 | 索引/说明 |
 |---|---|---|---|
-| `tasks` | `record_id` | `{record_id, meta, prev_unclosed_ncs, cached_at, updated_at, dirty, synced_at, source_origin}` | `meta.signatures` 存姓名，`meta.signature_images` 存按序 PNG data URL/空位；`prev_unclosed_ncs[].onsite_review.photos` 置空（照片在 photos 仓库） |
+| `tasks` | `record_id` | `{record_id, meta, prev_unclosed_ncs, cached_at, updated_at, dirty, synced_at, source_origin}` | `meta.signers[role]` 存 `[{id, name, image}]`，并保留 `meta.signature_manifest` 用于回传三方合并；旧字段为派生镜像；`prev_unclosed_ncs[].onsite_review.photos` 置空（照片在 photos 仓库） |
 | `items` | `id`（`<record_id>::<item_no 补零5位>`） | 检查项对象 + `record_id, order` | 索引 `record_id`；按 `order` 排序恢复 |
 | `ncs` | `id`（`<record_id>::<nc_id>`） | NC 对象（`photos_before/photos_after` 置空）+ `record_id, order` | 索引 `record_id`；照片元数据从 `photos` 重建 |
 | `photos` | `id`（`<record_id>::<nc_id>::<kind>::<photo_id>`） | `{record_id, nc_id, kind, photo_id, filename, mime, caption, blob, created_at}` | 索引 `record_id`；`kind = before | after | prev`（prev 为上期复查照片）；`blob` 为压缩后的 JPEG Blob |
@@ -937,7 +945,7 @@ python -m pytest -q
 | POST | `/api/mobile/sync_upload` | 接收 `multipart/form-data`：① `file` 为 `.zip`（`record.json` + `images/*`）；② `file` 为 `.json` 可配 `images` 文件；③ `record` 字段（JSON 字符串）+ `images` 文件。返回 `{ok:true, action:"created"|"updated", record_id, summary}`。失败：缺照片/坏 ZIP/缺 record.json/非法 JSON → 422；ZIP 上传上限 160MB，解压总量上限 480MB、文件数上限 1500 |
 
 - 手机端照片落盘：`services/mobile_sync.py::_save_record_with_photos()` 先 `normalize_record(copy)` 校验，再按 `data` 内嵌 Base64 或 `photo.path/filename` 的 basename 在 ZIP/表单中查找图片；`Storage.save_image()` 校验真实图片、按随机名保存到 `data/images/<record_id>/`，重写 `path` 并保留原 `id/filename/caption`；缺失任一张引用照片直接 422，不静默丢图。更新已有记录时保留原 `created_at`。
-- 多人签名同步：`normalize_record()` 将旧版写在 `meta.signatures[role]` 的 PNG data URL 迁移到 `meta.signature_images[role]`；姓名文字继续保留在 `signatures`。`signature_baseline` 按签字位保存图片指纹，手机/离线文件回传时只合并真正新增、重签或清除的签字位，不覆盖 PC 后来修改的其他签字人。
+- 多人签名同步：`normalize_record()` 以 `meta.signers` 为准并派生旧镜像；旧版写在 `meta.signatures[role]` 的 PNG data URL、姓名文本和 `signature_images` 空位会按签字人配对迁移，id 由角色/位置/姓名/图片确定性生成。下发时 `with_signature_baseline()` / `build_offline_task()` 附带 `meta.signature_manifest`（每角色 `[{id, name, fp}]`）与旧 `meta.signature_baseline`。回传带清单时 `_merge_signers_by_id()` 按 id 合并：手机未改的位保留 PC 当前值；PC 已改过的位不被手机的陈旧重签/清除/删除覆盖；PC 未改的位接受手机重签或清除（有姓名则留待签位）；手机新增 id 追加，PC 新建条目保留。旧协议回传仍走下标兼容路径，并把“客户端带回 `signature_images` 对象却缺少基线中曾有图的角色键”识别为该角色签名已清空。
 - 上期复查照片：`onsite_review` 新增可选 `photos: [photo...]`；`normalize_prev_ncs`、JSON/XML 归档导出/导入、手机同步落盘、Word/PDF 复查表文字（“附现场照片 N 张”）均已支持。
 - 跨源：应用对 `GET/POST/OPTIONS` 开放 `CORSMiddleware(allow_origins=["*"], allow_credentials=False)`，方便手机从不同局域网地址/端口回传；无 Cookie 凭证。
 
@@ -945,7 +953,7 @@ python -m pytest -q
 
 ```text
 GCJL-2026-001_mobile.zip
-├── record.json          # 完整 Schema 记录；meta.signatures[role] = 姓名，meta.signature_images[role] = PNG data URL 或数组；
+├── record.json          # 完整 Schema 记录；meta.signers[role] = [{id, name, image}]（规范数据），并刷新 meta.signatures / meta.signature_images 旧镜像；
 │                        # nc.photos_before[].path / rectification.photos_after[].path /
 │                        # prev_unclosed_ncs[].onsite_review.photos[].path = "images/<filename>.jpg"
 └── images/
@@ -1081,15 +1089,15 @@ normalize_record(record) → storage.save_record() → 返回 {record, analysis,
 
 ### 16.6 PC 前端交互（`ai.css` / `ai-shared.js` / `ai-note.js` / `ai-console.js` / `record-editor.js` / `nc-card.js`）
 
-1. **顶部 AI 状态与设置栏（`AiConsole`）**：位于记录页标题操作栏下方、得分条上方。左侧品牌标识与“纯本机离线推理 · 照片不出机”；状态胶囊 `RapidOCR 就绪/未就绪/检测中`、`Ollama 已连接（当前模型：xxx）/ 未连接 / 模型未下载`（绿/黄/红/灰）；在线时显示视觉模型下拉框（自动推荐 + 多模态组 + 其他模型组 + 未下载提示）；右侧刷新按钮、【AI 设置】、蓝色主按钮【一键批量 AI 识别全部待分析照片（N）】。提示条：状态接口失败、模型未下载、RapidOCR 未就绪、Ollama 离线但仍有待分析照片。
-2. **AI 设置弹窗**：Ollama 地址、视觉模型（带 `datalist` 已下载模型提示）、临期提醒天数、单张识别超时、两段可编辑 Prompt（各带“恢复默认”）、隐私说明、取消/保存并重新检测。切换顶部模型下拉框即时 `PUT /api/ai/settings {vision_model}` 并刷新状态。
+1. **侧栏 AI 引擎卡（`AiEngine`）**：引擎状态与设置属于“这台电脑”的能力，放在全局左侧栏底部、本地离线卡片上方，不占用检查记录页面。卡片显示「本地 AI 识图 · 离线推理 · 照片不出机」、两枚状态胶囊（`OCR 就绪/未就绪/检测中/未知`、`视觉已连接/未连接/模型未下载/未选视觉模型/检测中`，绿/黄/红/灰）与齿轮【本地 AI 设置】。页面加载时自动检测一次；打开设置时静默刷新。
+2. **AI 设置弹窗**：Ollama 地址、视觉模型（带 `datalist` 已下载模型提示）、临期提醒天数、单张识别超时、两段可编辑 Prompt（各带“恢复默认”）、隐私说明与状态告警条（Ollama 未连接 / 模型未下载）、取消/保存并重新检测。
 3. **检查项照片区**：每个检查项（无论未检/符合/不符合/不适用）展开后都有“现场照片与 AI 识图”：标题右侧“纸质记录深度识别”开关与【添加现场照片】；照片以卡片列出缩略图、文件名、“待分析 / 已识别 · 证件核验/视觉隐患/记录转录”状态与三个快捷按钮【读证件/测效期】【AI 看图写隐患】【纸质记录转文字】。上传使用 `POST /photos?kind=item`，自动保存。
-4. **NC 卡片照片区**：整改前照片同样以卡片列出并带三个识图按钮与深度识别开关（与检查项共享 `aiDeep` 状态）；缩略图点击预览灯箱、右上角删除；整改后照片仍为原紧凑网格（不参与 AI 识图）。NC 卡片的只读参考区与一键采纳同样适用。
+4. **NC 卡片照片区**：整改前照片同样以卡片列出并带三个识图按钮与深度识别开关（每个检查项与每张 NC 卡片各自独立记忆深度识别开关，互不影响）；缩略图点击预览灯箱、右上角删除；整改后照片仍为原紧凑网格（不参与 AI 识图）。NC 卡片的只读参考区与一键采纳同样适用。
 5. **忙碌状态**：`aiBusy` 为当前请求键 `SA.aiPhotoKey(targetType, ownerKey, photoId, mode)`；对应按钮显示转圈与“核验中…/分析中…/转录中…”，所有识图按钮、采纳按钮禁用，顶部批量按钮禁用。
 6. **只读参考区（`AiNoteBox`）**：浅蓝底、蓝色“AI 参考 · 只读”徽标与“仅供参考，不会自动改写人工描述”。OCR/转录备注逐行渲染：`【AI 核验预警` 行红底红字、`【临期提醒` 行黄底、`【效期核验通过` 绿字、`【未识别到` 琥珀字；视觉备注单独一块。每块下方【覆盖填入描述】【追加到描述末尾】。检查项采纳目标是 `record_summary`（多行压成一行空格分隔，适配单行输入框）；NC 采纳目标是 `description`（保留换行）。覆盖非空且不同的现有文本前 `window.confirm` 确认；追加自动去重；采纳后 `markDirty` 并 Toast，由审核员保存。
 7. **疑似超期一键转不符合**：检查项 `ai_ocr_note` 含过期标记且大项尚无“不符合”子项时，在参考区上方显示红色警示条“疑似证件 / 计量标签已超期”+【疑似超期，一键转为不符合并生成 NC】。单子项直接执行；多子项先展开子问题选择列表。执行时先保存未保存编辑，再重定位对象：子项置 `fail`、`autoScore`（原满分为 0）、`ensureNc`（复用已有或新建 NC）、把检查项 `ai_ocr_note`（及已有 `ai_vision_note`）复制到 NC、把检查项照片深拷贝带入 `nc.photos_before`（保留 `ai_modes`），保存并滚动到新 NC；不自动写入 `description`，由参考区一键采纳或人工补充。若检查项已是不符合，仅参考区红色展示，不再显示转换按钮。
-8. **批量识别（`RecordEditor.startAiBatch`）**：待分析 = `SA.aiPendingPhotos(record)`（检查项 `photos` + NC `photos_before` 中 `ai_modes` 为空的照片；推荐模式按所属检查项原文计算，NC 取其关联检查项原文）。开始前保存未保存修改；`aiBatch` 状态 `{running,total,done,ok,failed[],current{index,total,label,filename,mode},aborted,finished}` 传给 `AiConsole` 渲染进度条、`正在分析第 x/y 张 · {NC/检查项} · {模式}`、百分比、红色【中断】按钮；每张成功 `applyAiResponse` + `ok++`，失败记录到 `failed` 并继续下一张；结束显示汇总（全部成功/含失败/已中断），失败时出现【重试失败（N）】仅重跑仍在待分析集合中的失败键；完成后可点 × 收起结果。中断后顶部批量按钮按剩余待分析数量重新可用。离开页面时 `_isUnmounted` 置位，在途照片完成后停止后续请求。
-9. **响应式**：1280px 以下 AI 操作区换行；860px 以下批量按钮占满剩余宽度；560px 以下照片按钮均分换行、警示按钮全宽。
+8. **批量识别（`RecordEditor.startAiBatch`）**：待分析 = `SA.aiPendingPhotos(record)`（检查项 `photos` + NC `photos_before` 中 `ai_modes` 为空的照片；推荐模式按所属检查项原文计算，NC 取其关联检查项原文）。「检查项目」标题栏只在 `aiPendingCount > 0` 且当前没有批量任务时显示【AI 识别照片（N）】；开始后标题栏下方出现 `.ai-batch-inline` 进度面板，由 `RecordEditor` 直接用 `aiBatch` 状态 `{running,total,done,ok,failed[],current{index,total,label,filename,mode},aborted,finished}` 渲染进度条、`正在分析第 x/y 张 · {NC/检查项} · {模式}`、百分比、红色【中断】按钮；每张成功 `applyAiResponse` + `ok++`，失败记录到 `failed` 并继续下一张；结束显示汇总（全部成功/含失败/已中断），失败时出现【重试失败（N）】仅重跑仍在待分析集合中的失败键；完成后可点 × 收起结果。中断后顶部批量按钮按剩余待分析数量重新可用。离开页面时 `_isUnmounted` 置位，在途照片完成后停止后续请求。
+9. **响应式**：检查项目标题栏与工具栏允许换行；560px 以下照片识图按钮均分换行、警示按钮全宽；侧栏在 860px 以下为抽屉式，AI 引擎卡随侧栏展开可见。
 
 ### 16.7 数据、归档与导出
 
@@ -1455,8 +1463,8 @@ PC 端【整改评审】对比台（rectify-review.js）
   - `services/domain.py::build_title` 委托该模块；`normalize_template()` 写入 `template_name` / `title_template`；`normalize_record()` 写入/补齐 `meta.template_id/template_name/title_template/document_title`，缺少 `document_title` 时自动推导；`create_record_from_template(..., document_title=None)`、`POST /api/records` 的 `document_title` 字段优先采用传入的最终标题；`summarize_record()` 返回 `title = document_title or 回退` 与 `template_name`。旧模板缺少字段时创建记录也会自动推导，不要求迁移磁盘数据。
 - **原文档标题提取**（新增 `services/parsers/title_extract.py`，接入 `services/parsers/__init__.py`）：PDF 取元数据 Title 或前两页标题候选行；Word 取 core title、段落或首表顶部单元格；Excel 取首表前 8×6 顶部单元格；均经 `clean_title_text()` 清理书名号、序号、副本/(1) 后缀与末尾短括号说明，失败时回退清理后的文件名（去扩展名）。解析结果新增 `name`（原标题）、`template_name`、`title_template`。
 - **模板工作室**（`template-studio.js`）：解析上传文件后自动填入 `template_name/title_template`；编辑栏新增“模板文档名称（template_name）”和“标题格式（可选，支持 `{name}`/`{template}`）”输入，保存时随模板写入；旧模板打开编辑时按规则推导默认值。
-- **新建任务弹窗**（`dashboard.js`、`dashboard.css`）：选择模板后实时显示建议标题；新增“最终报告标题”可编辑输入框（`.final-title-row`，`newForm.document_title`）与“重新生成”按钮，并显示当前模板名/标题格式提示；`titleTouched` 跟踪人工编辑，修改受检对象时若未手动改标题则自动刷新建议值，手动改过后保留人工标题；提交 `POST /api/records` 带 `document_title`。
-- **记录编辑页**（`record-editor.js`）：页面主标题 `title()` 改为 `SA.documentTitle(meta)`；元信息卡提供最终标题输入框（`record.meta.document_title`）、“按规则重新生成”按钮与模板/标题格式提示；保存即持久化。
+- **新建任务弹窗**（`dashboard.js`、`dashboard.css`）：选择模板/输入受检对象后实时计算 `suggestedTitle`，以只读 `.new-title-preview` 预览「报告标题」；不再提供重复的标题输入框与“重新生成”按钮；提交 `POST /api/records` 时 `document_title = suggestedTitle`。
+- **记录编辑页**（`record-editor.js`）：报告标题就是页头大标题（`.editor-title-input`，绑定 `record.meta.document_title`），可直接就地修改；默认随「受检对象」`title_prefix` 输入按 `SA.composeTitle()` 自动更新，手动改过标题后 `titleManual=true` 并显示「标题恢复自动」；加载旧记录时若已存的自定义标题与规则结果不同则保留为手动标题。原「检查信息与签字」元信息卡已移除：受检对象、检查日期、记录状态、报告标题全部并入页头就地编辑，签字独立为始终可见的「签字确认」面板。
 - **统一展示**：工作台列表、记录编辑页、手机端当前任务与缓存任务列表（`M.documentTitle(meta)`）、Word/PDF 导出（`presentation.py`）、整改分发包 HTML（`rectify_export.py`）标题均优先读取 `meta.document_title`，旧记录自动回退。
 - **向后兼容**：所有新字段可选；旧模板加载/新建记录自动推导；旧记录无 `document_title/template_name` 时回退第 1 阶段标题逻辑，`template_name` 保持空串，不虚构模板信息；旧 JSON/XML 归档导入、手机回传、回执合并无需修改；Schema 版本仍为 `1.0`。
 
@@ -1488,3 +1496,17 @@ PC 端【整改评审】对比台（rectify-review.js）
 - **自动化复验**：`python3 -m pytest -q` 全量 **51 passed, 36 skipped, 0 failed**（Windows 专属用例在 Linux 校验环境自动跳过；此前子集 `test_fixes_phase4_1.py + test_https_cert.py + test_mobile_sync.py` 为 13 passed / 5 skipped）。新增用例覆盖：过期 `mobile_host.txt` 被忽略且不再进入候选/默认链接、连续两次调用随网卡列表变化返回新 IP、手动 IP/HTTP/自定义端口、粘贴完整 URL 解析、手动主机名 HTTPS 写入 SAN DNS、手动 HTTPS IP 写入 SAN IP、非法主机/端口 422、HTTPS 关闭时手动 HTTPS 降级 HTTP、`extra_dns` 轮换复用 CA。
 - **浏览器端到端复验**（Linux Playwright Chromium headless，临时数据目录/临时端口，真实 `data/` 未触碰）：种入旧 `mobile_host.txt=172.16.0.202` 后打开记录页“扫码用手机现场检查”，弹窗自动显示当前 WLAN `192.168.78.197` 并提示已忽略过期地址；用 `jsQR` 解码页面实际二维码，内容与展示的 HTTPS 链接完全一致；运行中把模拟网卡切换为新 WLAN `10.20.30.40`，约 **2.5~3.8 秒**内（3 秒轮询周期）链接、状态徽标、下拉选中项自动更新并重绘二维码（重新解码一致），提示“原地址 … 已不可用，已自动切换到 …”；手动关闭该提示后跨过自动轮询不会被重新弹出，同时运行中的 HTTPS 服务热重载证书、实际握手拿到的证书 SAN 已换成新 IP 且 `/api/health` 正常；下拉切到以太网 HTTP、手动填 `192.168.50.88 / HTTP / 8123` 均即时生成匹配的二维码；非法主机内联报错且不清空当前二维码；手动模式下点顶部“重新检测”恢复自动；关闭重开仍自动检测当前网络；经接口手动指定 HTTPS `192.168.77.66` 后运行中证书 SAN 立即包含该 IP。全程无页面异常，控制台仅有一次故意输入非法地址触发的 422 资源日志。
 - **仍需真机确认**：Windows 实机切换 Wi-Fi / 热点后真实手机扫码连通性与系统对本地 CA 的信任状态；本机 `data/mobile_host.txt` 历史值不会被自动改写，如不再需要可手动清空。
+
+### 19.8 通用检查表结构识别：分层元数据 + 统一计分单元（2026-01-02）
+
+- **两类来源结构统一到一个模型**：
+  - 供方调查表（Excel）：`技术部分/质量部分` 大部类 → `A./B./C./D.` 分类 → 每个问题独立评分；分类内序号 1、2、3 重复。
+  - 过程监督检查记录（Word/PDF）：每个“大项”一行、一行内 1~5 个检查问题共享该行分值（`分值（0-5）`）。
+  - 统一规则：**每个带独立评分的行 = 一个评分项 item（max_score）**；同一行拆出的多个问句是该评分项共享分值的 `sub_items`。分类标题不占评分项、不参与计分，只作为可选元数据挂在评分项上：`section`（大部类）、`category`（分类）、`group_path`（层级路径）、`source_no` / `source_label`（原表题号，如 `A1`）。
+- **解析流程（`services/parsers/common.py`）**：
+  1. `find_layout()`：优先标准表头（序号/分值/检查项目…）；失败则走 `_infer_survey_mapping()` 识别“分类标题 + 评分 + 简单描述/审核证据”这类无标准题目表头的调查表，自动推断题目列与序号列。
+  2. `infer_default_max_score()`：从表头及顶部说明识别 `0-4`、`满分5分`、`每项4分`、`5分制` 等默认满分；Excel 同时读取字体加粗/填充/大字号作为分类标题的辅助信号。
+  3. `detect_row_heading()`：分类标题识别——强文本信号（`…部分/篇/章`、`A.…`、`一、…`）优先，样式信号只用于无编号短标题；表头/说明/问句不会被误判为分类。
+  4. `rows_to_items()`：先分类、再评分项、最后续行合并；分层模式下分类内重复序号统一重排为全表 1..N（保留 `source_no/source_label`），扁平标准表保持原有编号与缺号提示，完全兼容旧模板。多个工作表/Word 表格序号冲突时 `renumber_items_if_needed()` 统一重排。
+- **数据贯穿**：`normalize_template()`、`normalize_record()`、`create_record_from_template()` 原样保留上述可选字段（旧模板/旧记录缺失则不输出）；`presentation.py` 的导出上下文同步提供。模板编辑器（`template-studio.js`）与检查记录页（`record-editor.js`）按 `section/category` 变化插入分组标题条，并在检查项标题显示“原题号”；手机 PWA 与离线任务页在检查项副标题显示分类路径。模板编辑器保存时完整回传元数据。
+- **回归测试**：`tests/test_structured_templates.py` 覆盖图 1 型 Excel（6 个独立评分项、A1/A2/B1/B2/A1/A2 原题号、技术部分/质量部分分组、默认 4 分）、图 2 型 Word（3 个评分项、分值 5/5/10、子问题 3/2/2）、模板保存与记录创建/再保存的元数据往返。

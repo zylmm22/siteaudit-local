@@ -62,16 +62,33 @@
         const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
         if (file) this.parseFile(file);
       },
+      toEditingItem(it) {
+        const item = {
+          item_no: it.item_no,
+          max_score: it.max_score,
+          sub_items: (it.sub_items || []).map((s) => ({ text: s.text || '' })),
+        };
+        if (it.section) item.section = it.section;
+        if (it.category) item.category = it.category;
+        if (Array.isArray(it.group_path) && it.group_path.length) item.group_path = it.group_path.slice();
+        if (it.source_no !== undefined && it.source_no !== null && it.source_no !== '') item.source_no = it.source_no;
+        if (it.source_label) item.source_label = it.source_label;
+        return item;
+      },
+      showGroupHead(idx) {
+        if (!this.editing || !Array.isArray(this.editing.items)) return false;
+        const cur = this.editing.items[idx];
+        if (!cur || (!cur.section && !cur.category)) return false;
+        const prev = idx > 0 ? this.editing.items[idx - 1] : null;
+        const sig = (it) => (it ? (it.section || '') + '|' + (it.category || '') : '');
+        return sig(cur) !== sig(prev);
+      },
       async parseFile(file) {
         if (this.parsing) return;
         this.parsing = true;
         try {
           const res = await SA.API.parseTemplate(file);
-          const items = (res.items || []).map((it) => ({
-            item_no: it.item_no,
-            max_score: it.max_score,
-            sub_items: (it.sub_items || []).map((s) => ({ text: s.text || '' })),
-          }));
+          const items = (res.items || []).map((it) => this.toEditingItem(it));
           const parsedName = res.name || file.name.replace(/\.[^.]+$/, '');
           const tplName = res.template_name || SA.normalizeTemplateName(parsedName, res.source_filename || file.name);
           this.editing = {
@@ -96,11 +113,7 @@
       },
       editTemplate(t) {
         const draft = SA.deepClone(t);
-        draft.items = (draft.items || []).map((it) => ({
-          item_no: it.item_no,
-          max_score: it.max_score,
-          sub_items: (it.sub_items || []).map((s) => ({ text: s.text || '' })),
-        }));
+        draft.items = (draft.items || []).map((it) => this.toEditingItem(it));
         draft.warnings = draft.warnings || [];
         if (!draft.template_name) draft.template_name = SA.normalizeTemplateName(draft.name || '', draft.source_filename || '');
         if (draft.title_template === undefined || draft.title_template === null) draft.title_template = SA.defaultTitleTemplate(draft.template_name);
@@ -119,7 +132,14 @@
         const used = new Set(this.editing.items.map((it) => Number(it.item_no)));
         let next = 1;
         while (used.has(next)) next += 1;
-        this.editing.items.push({ item_no: next, max_score: this.editing.default_max_score || 5, sub_items: [{ text: '' }] });
+        const added = { item_no: next, max_score: this.editing.default_max_score || 5, sub_items: [{ text: '' }] };
+        const last = this.editing.items[this.editing.items.length - 1];
+        if (last && (last.section || last.category)) {
+          if (last.section) added.section = last.section;
+          if (last.category) added.category = last.category;
+          if (Array.isArray(last.group_path)) added.group_path = last.group_path.slice();
+        }
+        this.editing.items.push(added);
         this.$nextTick(() => {
           const list = this.$refs.editList;
           if (list) list.scrollTop = list.scrollHeight;
@@ -136,16 +156,28 @@
         items.splice(idx, 1);
       },
       addSub(item) {
+        const idx = this.editing ? this.editing.items.indexOf(item) : -1;
         item.sub_items.push({ text: '' });
         this.$nextTick(() => {
           const list = this.$refs.editList;
-          if (list) {
-            const rows = list.querySelectorAll('.tpl-edit-item');
-            const last = rows[rows.length - 1];
-            if (last) {
-              const areas = last.querySelectorAll('textarea');
-              if (areas.length) areas[areas.length - 1].focus();
-            }
+          if (!list || idx < 0) return;
+          // 必须定位“当前检查项”而不是整个列表的最后一项：否则新增后焦点跑到最后一个检查项，
+          // 浏览器为显示聚焦的 textarea 会把弹窗内容滚到最底部。
+          const rows = list.querySelectorAll('.tpl-edit-item');
+          const row = rows[idx];
+          if (!row) return;
+          const areas = row.querySelectorAll('textarea');
+          const target = areas[areas.length - 1];
+          if (!target) return;
+          target.focus({ preventScroll: true });
+          // 仅在新增输入框超出可视区域时，最小幅度滚动当前弹窗的列表容器，保持所在检查项仍在视野中
+          const listRect = list.getBoundingClientRect();
+          const targetRect = target.getBoundingClientRect();
+          const margin = 16;
+          if (targetRect.bottom > listRect.bottom - margin) {
+            list.scrollTop += targetRect.bottom - listRect.bottom + margin;
+          } else if (targetRect.top < listRect.top + margin) {
+            list.scrollTop -= listRect.top + margin - targetRect.top;
           }
         });
       },
@@ -192,13 +224,21 @@
             source_type: d.source_type || 'manual',
             default_max_score: Number(d.default_max_score) || 5,
             warnings: d.warnings || [],
-            items: d.items.map((it) => ({
-              item_no: Number(it.item_no),
-              max_score: Number(it.max_score),
-              sub_items: (it.sub_items || [])
-                .map((s) => ({ text: String(s.text || '').trim() }))
-                .filter((s) => s.text),
-            })),
+            items: d.items.map((it) => {
+              const payloadItem = {
+                item_no: Number(it.item_no),
+                max_score: Number(it.max_score),
+                sub_items: (it.sub_items || [])
+                  .map((s) => ({ text: String(s.text || '').trim() }))
+                  .filter((s) => s.text),
+              };
+              if (it.section) payloadItem.section = String(it.section);
+              if (it.category) payloadItem.category = String(it.category);
+              if (Array.isArray(it.group_path) && it.group_path.length) payloadItem.group_path = it.group_path.slice();
+              if (it.source_no !== undefined && it.source_no !== null && it.source_no !== '') payloadItem.source_no = it.source_no;
+              if (it.source_label) payloadItem.source_label = String(it.source_label);
+              return payloadItem;
+            }),
           };
           const saved = await SA.API.saveTemplate(payload, d.template_id || null);
           this.editorOpen = false;
@@ -285,7 +325,7 @@
             </div>
             <div v-if="t.warnings && t.warnings.length" class="tpl-warning"><sa-icon name="info" :size="14"/>{{ t.warnings[0] }}</div>
             <div class="tpl-card-actions">
-              <button class="btn primary small" @click="$emit('new-record', t.template_id)"><sa-icon name="plus" :size="15"/>新建任务</button>
+              <button class="btn secondary small" @click="$emit('new-record', t.template_id)"><sa-icon name="plus" :size="15"/>新建任务</button>
               <button class="btn ghost small" @click="editTemplate(t)"><sa-icon name="edit" :size="15"/>编辑模板</button>
               <button type="button" class="icon-btn danger-hover" title="删除模板" :aria-label="'删除模板“' + t.name + '”'" @click="deleteTemplate(t)"><sa-icon name="trash" :size="16"/></button>
             </div>
@@ -331,25 +371,35 @@
             <div class="inline-alert error" v-if="editorError"><sa-icon name="alert-circle"/><span>{{ editorError }}</span></div>
             <div class="tpl-editor-body" ref="editList">
               <div class="edit-help"><sa-icon name="info" :size="15"/>修改序号不会自动重排其他项；保存时子问题编号（如 1-1、1-2）会按序号与顺序自动重排。点击“添加检查项”会优先补齐缺失的最小序号。</div>
-              <div class="tpl-edit-item" v-for="(item, idx) in editing.items" :key="idx">
-                <div class="tpl-edit-index">
-                  <label :for="'tplItemNo' + idx">序号</label>
-                  <input :id="'tplItemNo' + idx" type="number" class="input num" v-model.number="item.item_no" min="1" step="1">
+              <template v-for="(item, idx) in editing.items" :key="idx">
+              <div class="group-heading tpl-group-head" v-if="showGroupHead(idx)">
+                <span class="group-section-tag" v-if="item.section">{{ item.section }}</span>
+                <span class="group-cat-text" v-if="item.category">{{ item.category }}</span>
+              </div>
+              <div class="tpl-edit-item">
+                <div class="tpl-edit-head">
+                  <span class="tpl-edit-no">检查项 {{ item.item_no || '?' }}</span>
+                  <span class="tpl-edit-source" v-if="item.source_label">原题号 {{ item.source_label }}</span>
+                  <label class="inline-field">满分 <input type="number" class="input num" v-model.number="item.max_score" min="1" max="100" step="1" :aria-label="'第 ' + (idx + 1) + ' 个检查项满分'"> 分</label>
+                  <span class="muted small">{{ validSubCount(item) }} 个有效子问题</span>
+                  <button type="button" class="icon-btn danger-hover" title="删除检查项" :aria-label="'删除检查项 ' + (item.item_no || idx + 1)" @click="removeItem(idx)"><sa-icon name="trash" :size="16"/></button>
                 </div>
-                <div class="tpl-edit-main">
-                  <div class="tpl-edit-row">
-                    <label class="inline-field">满分 <input type="number" class="input num" v-model.number="item.max_score" min="1" max="100" step="1" :aria-label="'第 ' + (idx + 1) + ' 个检查项满分'"> 分</label>
-                    <span class="muted small">{{ validSubCount(item) }} 个有效子问题</span>
-                    <button type="button" class="icon-btn danger-hover" title="删除检查项" :aria-label="'删除检查项 ' + (item.item_no || idx + 1)" @click="removeItem(idx)"><sa-icon name="trash" :size="16"/></button>
+                <div class="tpl-edit-body">
+                  <div class="tpl-edit-index">
+                    <label :for="'tplItemNo' + idx">序号</label>
+                    <input :id="'tplItemNo' + idx" type="number" class="input num" v-model.number="item.item_no" min="1" step="1">
                   </div>
-                  <div class="sub-edit-row" v-for="(sub, si) in item.sub_items" :key="si">
-                    <span class="sub-no mono" aria-hidden="true">{{ item.item_no || '?' }}-{{ si + 1 }}</span>
-                    <textarea class="input sub-textarea" rows="2" v-model="sub.text" placeholder="输入拆分后的子问题文本…" :aria-label="'检查项 ' + (item.item_no || idx + 1) + ' 的第 ' + (si + 1) + ' 个子问题'"></textarea>
-                    <button type="button" class="icon-btn subtle" title="删除该子问题" :aria-label="'删除检查项 ' + (item.item_no || idx + 1) + ' 的第 ' + (si + 1) + ' 个子问题'" @click="removeSub(item, si)"><sa-icon name="x" :size="15"/></button>
+                  <div class="tpl-edit-main">
+                    <div class="sub-edit-row" v-for="(sub, si) in item.sub_items" :key="si">
+                      <span class="sub-no mono" aria-hidden="true">{{ item.item_no || '?' }}-{{ si + 1 }}</span>
+                      <textarea class="input sub-textarea" rows="2" v-model="sub.text" placeholder="输入拆分后的子问题文本…" :aria-label="'检查项 ' + (item.item_no || idx + 1) + ' 的第 ' + (si + 1) + ' 个子问题'"></textarea>
+                      <button type="button" class="icon-btn subtle" title="删除该子问题" :aria-label="'检查项 ' + (item.item_no || idx + 1) + ' 的第 ' + (si + 1) + ' 个子问题'" @click="removeSub(item, si)"><sa-icon name="x" :size="15"/></button>
+                    </div>
+                    <button class="text-btn add-sub" @click="addSub(item)"><sa-icon name="plus" :size="15"/>添加子问题</button>
                   </div>
-                  <button class="text-btn add-sub" @click="addSub(item)"><sa-icon name="plus" :size="15"/>添加子问题</button>
                 </div>
               </div>
+              </template>
               <button class="btn dashed add-item-btn" @click="addItem"><sa-icon name="plus"/>添加检查项</button>
             </div>
             <div class="modal-foot tpl-editor-foot">

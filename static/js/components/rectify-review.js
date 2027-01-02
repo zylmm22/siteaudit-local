@@ -34,6 +34,7 @@
         return c;
       },
       allClosed() { return this.ncs.length > 0 && this.ncs.every((nc) => nc.review && nc.review.decision === 'accepted'); },
+      openNcCount() { return this.ncs.filter((nc) => !(nc.review && nc.review.decision === 'accepted')).length; },
       isTaskClosed() { return !!(this.record && this.record.meta && this.record.meta.status === 'closed'); },
       progressPct() {
         if (!this.ncs.length) return 0;
@@ -172,7 +173,7 @@
             <div class="rs-stat danger"><strong>{{ counts.rejected }}</strong><span>驳回重改</span></div>
           </div>
           <div class="review-summary-actions">
-            <button type="button" class="btn primary" :disabled="busy" @click="requestGenerate" title="仅把待评审 / 被驳回的 NC 打包成免安装单文件 HTML，发给责任部门断网双击填报"><sa-icon name="package" :size="16"/>生成整改分发包</button>
+            <button type="button" class="btn primary" :disabled="busy || !openNcCount" @click="requestGenerate" :title="openNcCount ? '仅把待评审 / 被驳回的 NC 打包成免安装单文件 HTML，发给责任部门断网双击填报' : '当前没有待整改 / 待评审的 NC，无需生成分发包'"><sa-icon name="package" :size="16"/>生成整改分发包</button>
             <label class="btn secondary file-btn" :class="{ disabled: busy }" title="支持一次多选多份 .json / .xml 回执，按 nc_id 智能合并，不覆盖其他部门与主表数据" role="button" tabindex="0" :aria-disabled="busy ? 'true' : 'false'" aria-label="导入整改回执（可一次多选多份 JSON 或 XML）" @keydown.enter.self.prevent="$event.currentTarget.click()" @keydown.space.self.prevent="$event.currentTarget.click()">
               <input type="file" accept=".json,.xml,application/json,application/xml,text/xml" multiple tabindex="-1" :disabled="busy" @change="onFiles">
               <sa-icon name="upload" :size="16"/><span>{{ busy ? '处理中…' : '导入整改回执' }}</span>
@@ -193,7 +194,7 @@
             <span v-if="isTaskClosed">主任务状态为 closed（已归档），可直接导出最终 Word / PDF 归档（含整改前后对比图）。</span>
             <span v-else>所有不符合项均已通过评审关闭，可将主任务标记为 closed（已闭环 / 已归档），随后导出最终 Word / PDF 归档。</span>
           </div>
-          <button v-if="!isTaskClosed" type="button" class="btn small review-close-task-btn" :disabled="busy" @click="requestClose"><sa-icon name="shield" :size="15"/>将主任务标记为已闭环</button>
+          <button v-if="!isTaskClosed" type="button" class="btn primary small review-close-task-btn" :disabled="busy" @click="requestClose"><sa-icon name="shield" :size="15"/>将主任务标记为已闭环</button>
         </div>
 
         <div v-if="!ncs.length" class="review-empty">

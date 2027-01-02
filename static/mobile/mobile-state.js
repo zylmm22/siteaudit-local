@@ -30,6 +30,7 @@
         connectScanBusy: false,
         sigOpen: false,
         sigRole: '',
+        sigId: '',
         sigIndex: 0,
         sigRoleLabel: '',
         sigInitial: '',
@@ -270,19 +271,8 @@
         const record = M.clone(raw);
         if (!record.meta || !record.meta.record_id) throw new Error('PC 返回的数据缺少记录编号');
         const rid = record.meta.record_id;
-        const sigs = record.meta.signatures || {};
-        const sigImgs = record.meta.signature_images || {};
-        const nextSigImgs = {};
-        M.ROLES.forEach((r) => {
-          let images = M.signatureImageList(sigImgs[r.key]);
-          const legacy = sigs[r.key];
-          if (!images.some(Boolean) && M.isDataImage(legacy)) images = [legacy];
-          sigs[r.key] = M.isDataImage(legacy) ? '' : (typeof legacy === 'string' ? legacy : '');
-          if (images.some(Boolean)) nextSigImgs[r.key] = images;
-        });
-        record.meta.signatures = sigs;
-        if (Object.keys(nextSigImgs).length) record.meta.signature_images = nextSigImgs;
-        else delete record.meta.signature_images;
+        // PC 下发已带规范签字人记录（meta.signers）与 meta.signature_manifest；旧服务器/旧任务则就地迁移。
+        M.ensureSigners(record.meta);
         record.nc_records = record.nc_records || [];
         record.prev_unclosed_ncs = record.prev_unclosed_ncs || [];
         const photos = [];
@@ -369,6 +359,7 @@
           const loaded = await DB.loadRecord(recordId);
           if (!loaded) { this.toast('本机没有该任务的缓存。', 'warn'); return false; }
           this.clearPhotoUrls();
+          M.ensureSigners((loaded.record && loaded.record.meta) || {});
           this.record = loaded.record;
           this.taskMeta = {
             dirty: !!loaded.task.dirty,

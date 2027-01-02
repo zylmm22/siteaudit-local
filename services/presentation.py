@@ -13,9 +13,8 @@ from services.domain import (
     ONSITE_LABELS,
     STATUS_LABELS,
     build_title,
+    canonical_signers,
     normalize_prev_ncs,
-    signature_image_list,
-    signature_name_list,
 )
 
 SIGNATURE_ROLE_LABELS = (
@@ -45,41 +44,25 @@ def nc_status_label(nc: dict) -> str:
 
 
 def signature_slots(meta: dict) -> list[dict]:
-    """按实际已签图片生成签字位；未签姓名只在完全没有图片时作为文字兜底。"""
-    signatures = meta.get("signatures") or {}
-    images = meta.get("signature_images") or {}
+    """每个签字人一个签字位（含已录姓名但未手写的待签位），身份随记录携带的 id，不再依赖下标。"""
+    signers = canonical_signers(meta)
     slots: list[dict] = []
     for role, role_label in SIGNATURE_ROLE_LABELS:
-        names = signature_name_list(signatures.get(role))
-        role_images = signature_image_list(images.get(role))
-        if not role_images and isinstance(signatures.get(role), str) and str(signatures.get(role)).startswith("data:"):
-            role_images = [str(signatures[role])]
-        signed = [
-            (index, image)
-            for index, image in enumerate(role_images)
-            if isinstance(image, str) and image.startswith("data:" + "image/")
-        ]
-        if signed:
-            for index, image in signed:
+        entries = signers.get(role) or []
+        if entries:
+            for index, entry in enumerate(entries):
                 slots.append(
                     {
+                        "id": entry.get("id") or "",
                         "role": role,
                         "role_label": role_label,
                         "index": index,
-                        "name": names[index] if index < len(names) else "",
-                        "image": image,
+                        "name": entry.get("name") or "",
+                        "image": entry.get("image") or "",
                     }
                 )
         else:
-            slots.append(
-                {
-                    "role": role,
-                    "role_label": role_label,
-                    "index": 0,
-                    "name": "、".join(names),
-                    "image": "",
-                }
-            )
+            slots.append({"id": "", "role": role, "role_label": role_label, "index": 0, "name": "", "image": ""})
     return slots
 
 
@@ -174,6 +157,10 @@ def build_document_context(record: dict) -> dict:
                 "item_photos": item.get("photos") or [],
                 "resp_dept": resp_dept,
                 "resp_person": resp_person,
+                "section": item.get("section", ""),
+                "category": item.get("category", ""),
+                "group_path": item.get("group_path") or [],
+                "source_label": item.get("source_label", ""),
             }
         )
 

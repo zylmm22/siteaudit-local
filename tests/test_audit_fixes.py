@@ -430,8 +430,8 @@ def test_fix10_item_and_prev_onsite_photos_embedded_in_word_and_pdf(storage, tmp
     docx_path = tmp_path / "with_item_photos.docx"
     render_docx(rec, storage, docx_path)
     doc = Document(str(docx_path))
-    main_cell = doc.tables[1].rows[1].cells[3]
-    prev_cell = doc.tables[3].rows[1].cells[5]
+    main_cell = doc.tables[0].rows[1].cells[3]
+    prev_cell = doc.tables[2].rows[1].cells[5]
     assert main_cell._tc.xpath(".//w:drawing"), "检查项照片未嵌入主表检查记录单元格"
     assert prev_cell._tc.xpath(".//w:drawing"), "上期复查现场照片未嵌入上期复查表单元格"
 

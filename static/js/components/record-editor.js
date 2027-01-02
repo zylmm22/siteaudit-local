@@ -17,11 +17,11 @@
         lastSavedAt: '',
         exporting: '',
         showExportMenu: false,
-        showMeta: true,
+        titleManual: false,
         prevOpen: true,
         collapsed: {},
         allCollapsed: false,
-        sigPad: { open: false, role: '', label: '', initial: '' },
+        sigPad: { open: false, role: '', id: '', name: '', label: '', initial: '' },
         uploading: { ncId: '', kind: '', itemNo: null },
         lightbox: null,
         mobileModal: false,
@@ -52,7 +52,8 @@
         mobileManualBusy: false,
         // 第 3 阶段：本地离线 AI 识图状态
         aiBusy: '',
-        aiDeep: false,
+        // 深度识别开关按检查项 / NC 卡片独立：key = 'item:<item_no>' 或 'nc:<nc_id>'
+        aiDeep: {},
         aiBatch: { running: false, total: 0, done: 0, ok: 0, failed: [], current: null, aborted: false, finished: false },
         aiAbort: false,
         aiExpiryPicker: null,
@@ -62,10 +63,10 @@
         importingReceipts: false,
         receiptReport: null,
         sigRoles: [
-          { key: 'leader', label: '检查组组长', placeholder: '多人用顿号、逗号或分号分隔' },
-          { key: 'deputy', label: '检查组副组长', placeholder: '多人用顿号、逗号或分号分隔' },
-          { key: 'members', label: '检查组成员', placeholder: '多人用顿号、逗号或分号分隔' },
-          { key: 'auditee', label: '被检查人', placeholder: '多人用顿号、逗号或分号分隔' },
+          { key: 'leader', label: '检查组组长' },
+          { key: 'deputy', label: '检查组副组长' },
+          { key: 'members', label: '检查组成员' },
+          { key: 'auditee', label: '被检查人' },
         ],
       };
     },
@@ -75,6 +76,34 @@
       ncs() { return this.record ? this.record.nc_records || [] : []; },
       prevNcs() { return this.record ? this.record.prev_unclosed_ncs || [] : []; },
       title() { return this.meta ? SA.documentTitle(this.meta) : ''; },
+      autoTitle() {
+        if (!this.meta) return '';
+        return SA.composeTitle(this.meta.title_prefix || '', this.meta.template_name || '', this.meta.title_template || '');
+      },
+      aiPendingCount() { return this.record ? SA.aiPendingPhotos(this.record).length : 0; },
+      batchRunning() { return !!(this.aiBatch && this.aiBatch.running); },
+      batchShow() { return !!(this.aiBatch && (this.aiBatch.running || this.aiBatch.finished)); },
+      batchPct() {
+        const b = this.aiBatch || {};
+        if (!b.total) return 0;
+        return Math.max(0, Math.min(100, Math.round((Number(b.done) || 0) / b.total * 100)));
+      },
+      batchCurrentText() {
+        const b = this.aiBatch || {};
+        if (!b.running) return '';
+        if (b.aborted) return '正在中断：等待当前照片识别完成…';
+        if (!b.current) return '正在准备批量识别…';
+        const c = b.current;
+        return `正在分析第 ${c.index}/${c.total} 张 · ${c.label} · ${SA.aiModeLabel(c.mode)}`;
+      },
+      batchSummaryText() {
+        const b = this.aiBatch || {};
+        if (!b.finished) return '';
+        const failed = (b.failed && b.failed.length) || 0;
+        if (b.aborted) return `已中断：完成 ${b.done}/${b.total} 张（成功 ${b.ok} 张，失败 ${failed} 张），其余照片仍为待分析`;
+        if (failed) return `批量识别完成：成功 ${b.ok} 张，失败 ${failed} 张，可点击“重试失败”`;
+        return `批量识别完成：共 ${b.ok} 张照片全部成功`;
+      },
       totalSubs() {
         return this.items.reduce((sum, it) => sum + ((it.sub_items && it.sub_items.length) || 0), 0);
       },
@@ -114,8 +143,12 @@
       offlineSignatureImageCount() {
         if (!this.record || !this.record.meta) return 0;
         return this.sigRoles.reduce((count, role) => (
-          count + SA.signatureImageValues(this.record.meta, role.key).filter(Boolean).length
+          count + SA.signedSigners(this.record.meta, role).length
         ), 0);
+      },
+      signedRoleCount() {
+        if (!this.record || !this.record.meta) return 0;
+        return this.sigRoles.filter((role) => SA.signedSigners(this.record.meta, role).length > 0).length;
       },
       activeMobileChoice() {
         const list = this.mobileChoices;
@@ -184,12 +217,18 @@
           this.dirty = false;
           this.editSeq = 0;
           this.lastSavedAt = '';
-          this.showMeta = true;
           this.showExportMenu = false;
           this.prevOpen = (rec.prev_unclosed_ncs || []).length > 0;
           this.collapsed = {};
           this.allCollapsed = false;
-          this.sigPad = { open: false, role: '', label: '', initial: '' };
+          this.sigPad = { open: false, role: '', id: '', name: '', label: '', initial: '' };
+          SA.ensureSigners(rec.meta);
+          // 报告标题只有一个事实来源：默认随“受检对象 + 模板规则”自动生成；
+          // 旧记录若保存过与规则不同的自定义标题，则保留为手动标题并提供“恢复自动”。
+          const auto = SA.composeTitle(rec.meta.title_prefix || '', rec.meta.template_name || '', rec.meta.title_template || '');
+          rec.meta.document_title = String(rec.meta.document_title || '').trim();
+          this.titleManual = !!rec.meta.document_title && rec.meta.document_title !== auto;
+          if (!rec.meta.document_title) rec.meta.document_title = auto;
           this.uploading = { ncId: '', kind: '', itemNo: null };
           this.lightbox = null;
           this.stopMobileWatch();
@@ -211,7 +250,7 @@
           this.mobileManualError = '';
           this.mobileManualBusy = false;
           this.aiBusy = '';
-          this.aiDeep = false;
+          this.aiDeep = {};
           this.aiAbort = false;
           this.aiExpiryPicker = null;
           this.aiBatch = { running: false, total: 0, done: 0, ok: 0, failed: [], current: null, aborted: false, finished: false };
@@ -226,11 +265,31 @@
         }
       },
       markDirty() { this.editSeq += 1; this.dirty = true; },
-      regenerateRecordTitle() {
-        if (!this.record || !this.record.meta) return;
-        this.record.meta.document_title = SA.composeTitle(this.record.meta.title_prefix || '', this.record.meta.template_name || '', this.record.meta.title_template || '');
+      // 报告标题直接在页头编辑；未手动改过标题时随受检对象名称自动更新。
+      onTitleEdit(event) {
+        const val = event.target.value;
+        this.record.meta.document_title = val;
+        this.titleManual = !!val.trim() && val.trim() !== this.autoTitle;
         this.markDirty();
-        this.$root.toast('已按模板规则重新生成最终报告标题，可继续手动修改。', 'info', 2600);
+      },
+      onTitleBlur(event) {
+        if (!String(this.record.meta.document_title || '').trim()) {
+          this.record.meta.document_title = this.autoTitle;
+          this.titleManual = false;
+          event.target.value = this.autoTitle;
+        }
+      },
+      onPrefixInput(event) {
+        const val = event.target.value;
+        this.record.meta.title_prefix = val;
+        if (!this.titleManual) this.record.meta.document_title = this.autoTitle;
+        this.markDirty();
+      },
+      resetTitle() {
+        this.record.meta.document_title = this.autoTitle;
+        this.titleManual = false;
+        this.markDirty();
+        this.$root.toast('报告标题已恢复为按规则自动生成。', 'info', 2400);
       },
       async save(silent) {
         if (this.saving || !this.record) return false;
@@ -270,6 +329,13 @@
         this.$emit('back');
       },
       // ------------------------------------------------------------ 检查项
+      itemGroupChanged(idx) {
+        const cur = (this.items || [])[idx];
+        if (!cur || (!cur.section && !cur.category)) return false;
+        const prev = idx > 0 ? this.items[idx - 1] : null;
+        const sig = (it) => (it ? (it.section || '') + '|' + (it.category || '') : '');
+        return sig(cur) !== sig(prev);
+      },
       itemStatus(item) {
         const st = (item.sub_items || []).map((s) => s.status);
         if (st.includes('fail')) return 'fail';
@@ -664,10 +730,14 @@
           this.aiBusy = '';
         }
       },
+      isAiDeep(key) { return !!(this.aiDeep && this.aiDeep[key]); },
+      toggleAiDeep(key) {
+        this.aiDeep = Object.assign({}, this.aiDeep, { [key]: !this.aiDeep[key] });
+      },
       runItemAi(item, photo, mode) {
         return this.analyzePhoto({
           targetType: 'item', itemNo: item.item_no, photoId: photo.id, mode,
-          deep: mode === 'record_transcribe' && this.aiDeep,
+          deep: mode === 'record_transcribe' && this.isAiDeep('item:' + item.item_no),
         });
       },
       runNcAi(ncId, photo, mode, deep) {
@@ -747,40 +817,40 @@
       },
       // ------------------------------------------------------------ 签字
       signerSlots(s) {
-        return SA.signatureEntries(this.record.meta, s);
+        return SA.signedSigners(this.record.meta, s);
       },
       addSignature(s) {
-        const next = SA.nextSignature(this.record.meta, s);
-        this.openSignature(s, next.index, next.name);
+        this.openSignature(s, SA.nextSignature(this.record.meta, s));
       },
-      openSignature(s, index, name) {
-        const images = SA.signatureImageValues(this.record.meta, s.key);
+      openSignature(s, slot) {
         this.sigPad = {
           open: true,
           role: s.key,
-          index,
-          label: name ? `${s.label} · ${name}` : s.label,
-          initial: images[index] || '',
+          id: slot.id,
+          name: slot.name || '',
+          label: slot.name ? `${s.label} · ${slot.name}` : s.label,
+          initial: slot.image || '',
         };
       },
       applySignature(dataUrl) {
-        if (!this.record.meta.signature_images) this.record.meta.signature_images = {};
-        const images = SA.signatureImageValues(this.record.meta, this.sigPad.role);
-        images[this.sigPad.index] = dataUrl;
-        this.record.meta.signature_images[this.sigPad.role] = images;
+        SA.applySignerImage(this.record.meta, this.sigPad.role, this.sigPad.id, dataUrl);
         this.sigPad.open = false;
         this.markDirty();
         this.$root.toast('手写签名已更新，保存后写入本机。', 'success', 2200);
       },
-      removeSignature(role, index) {
-        if (this.record.meta.signature_images) {
-          const images = SA.signatureImageValues(this.record.meta, role);
-          images[index] = '';
-          while (images.length && !images[images.length - 1]) images.pop();
-          if (images.length) this.record.meta.signature_images[role] = images;
-          else delete this.record.meta.signature_images[role];
-          this.markDirty();
-        }
+      removeSignature(slot) {
+        SA.clearSignerImage(this.record.meta, slot.role, slot.id);
+        this.markDirty();
+      },
+      onSignatureNamesInput(s) {
+        SA.reconcileSignerNames(this.record.meta, s.key, this.record.meta.signatures[s.key] || '');
+        this.markDirty();
+      },
+      renameSigner(s, slot, event) {
+        SA.renameSigner(this.record.meta, s.key, slot.id, event.target.value);
+        const entry = (SA.ensureSigners(this.record.meta)[s.key] || []).find((item) => item.id === slot.id);
+        event.target.value = entry ? entry.name : '';
+        this.markDirty();
       },
       // ------------------------------------------------------------ 上期遗留复查
       onOnsiteChange(p) {
@@ -807,8 +877,8 @@
           return;
         }
         this.reviewMode = mode === 'review';
-        const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-        window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+        // 两个视图内容高度差异很大：切换时立即回到页面顶部，避免在旧滚动位置上先渲染新视图再缓动回顶
+        window.scrollTo(0, 0);
       },
       /** 标签页左右方向键切换（WAI-ARIA Tabs 模式），并把焦点移到新激活的标签 */
       focusModeTab(mode) {
@@ -1373,16 +1443,41 @@
             <div class="editor-title">
               <div class="editor-id-line">
                 <span class="mono record-id">{{ record.meta.record_id }}</span>
-                <span class="pill" :class="'status-' + record.meta.status">{{ statusLabel(record.meta.status) }}</span>
+                <span class="status-select-wrap" :class="'status-' + record.meta.status">
+                  <select class="status-select" v-model="record.meta.status" aria-label="记录状态" title="记录状态" @change="markDirty">
+                    <option value="draft">草稿（现场检查中）</option>
+                    <option value="completed">已完成（待整改评审）</option>
+                    <option value="closed">已归档</option>
+                  </select>
+                  <sa-icon name="chevron-down" :size="12"/>
+                </span>
                 <span class="save-state" :class="{ dirty: dirty, saving: saving }" role="status" aria-live="polite">
                   <span class="dot" aria-hidden="true"></span>{{ saving ? '正在保存…' : (dirty ? '有未保存更改' : (lastSavedAt ? '已保存' : '已载入')) }}
                 </span>
               </div>
-              <h1>{{ title }}</h1>
+              <div class="editor-title-row">
+                <h1><input class="editor-title-input" :value="record.meta.document_title" maxlength="120" placeholder="报告标题" aria-label="报告标题，可直接修改" title="报告标题：直接修改；留空或恢复自动后按受检对象名称与模板规则生成" spellcheck="false" @input="onTitleEdit" @blur="onTitleBlur"></h1>
+              </div>
+              <div class="editor-facts">
+                <label class="fact-field" title="受检对象名称：标题默认跟随它自动更新">
+                  <span>受检对象</span>
+                  <input class="fact-input fact-prefix" :value="record.meta.title_prefix" maxlength="60" placeholder="工序 / 部门 / 供方名称" aria-label="受检对象名称" @input="onPrefixInput">
+                </label>
+                <span class="fact-sep" aria-hidden="true"></span>
+                <label class="fact-field">
+                  <span>检查日期</span>
+                  <input type="date" class="fact-input fact-date" v-model="record.meta.check_date" aria-label="检查日期" @input="markDirty">
+                </label>
+                <template v-if="titleManual">
+                  <span class="fact-sep" aria-hidden="true"></span>
+                  <button type="button" class="text-btn title-reset" title="放弃自定义标题，按受检对象名称与模板规则重新生成" @click="resetTitle"><sa-icon name="rotate-ccw" :size="13"/>标题恢复自动</button>
+                </template>
+              </div>
             </div>
           </div>
           <div class="editor-actions">
-            <button v-if="!reviewMode" class="btn secondary" :disabled="mobileLinkBusy" title="生成局域网二维码，用手机离线 PWA 现场检查" @click="openMobileLink">
+            <!-- 两种视图都保留同一操作槽位：评审模式仅隐藏，避免按钮消失造成页头换行高度与工具栏位置跳动 -->
+            <button type="button" class="btn secondary editor-scan-btn" :class="{ 'is-slot-hidden': reviewMode }" :disabled="mobileLinkBusy || reviewMode" :aria-hidden="reviewMode ? 'true' : null" :tabindex="reviewMode ? -1 : null" title="生成局域网二维码，用手机离线 PWA 现场检查" @click="openMobileLink">
               <sa-icon :name="mobileLinkBusy ? 'refresh' : 'smartphone'" :class="{ spin: mobileLinkBusy }"/><span>扫码用手机现场检查</span>
             </button>
             <button class="btn" :class="dirty ? 'primary' : 'ghost'" :disabled="saving || !dirty" title="保存到本机 data/records" @click="save(false)">
@@ -1405,10 +1500,30 @@
           </div>
         </header>
 
-        <!-- 第 4 阶段：检查记录 / 整改评审 双视图切换 -->
-        <div class="editor-mode-tabs" role="tablist" aria-label="记录视图切换">
-          <button type="button" class="editor-mode-tab" :class="{ active: !reviewMode }" role="tab" id="tab-check" aria-controls="panel-check" :aria-selected="!reviewMode" :tabindex="!reviewMode ? 0 : -1" @keydown.right.prevent="focusModeTab('review')" @keydown.left.prevent="focusModeTab('review')" @click="switchMode('check')"><sa-icon name="clipboard" :size="15"/>检查记录</button>
-          <button type="button" class="editor-mode-tab" :class="{ active: reviewMode }" role="tab" id="tab-review" aria-controls="panel-review" :aria-selected="reviewMode" :tabindex="reviewMode ? 0 : -1" @keydown.left.prevent="focusModeTab('check')" @keydown.right.prevent="focusModeTab('check')" @click="switchMode('review')"><sa-icon name="columns" :size="15"/>整改评审<span class="tab-count" :class="{ open: openNcCount > 0, closed: reviewAllClosed }" v-if="ncs.length">{{ reviewAllClosed ? '已闭环' : (openNcCount + ' 待闭环') }}</span></button>
+        <!-- 视图切换 + 检查进度概览：同一行轻量呈现 -->
+        <div class="editor-toolbar">
+          <div class="editor-mode-tabs" role="tablist" aria-label="记录视图切换">
+            <button type="button" class="editor-mode-tab" :class="{ active: !reviewMode }" role="tab" id="tab-check" aria-controls="panel-check" :aria-selected="!reviewMode" :tabindex="!reviewMode ? 0 : -1" @keydown.right.prevent="focusModeTab('review')" @keydown.left.prevent="focusModeTab('review')" @click="switchMode('check')"><sa-icon name="clipboard" :size="15"/>检查记录</button>
+            <button type="button" class="editor-mode-tab" :class="{ active: reviewMode }" role="tab" id="tab-review" aria-controls="panel-review" :aria-selected="reviewMode" :tabindex="reviewMode ? 0 : -1" @keydown.left.prevent="focusModeTab('check')" @keydown.right.prevent="focusModeTab('check')" @click="switchMode('review')"><sa-icon name="columns" :size="15"/>整改评审<span class="tab-count" :class="{ open: openNcCount > 0, closed: reviewAllClosed }" v-if="ncs.length">{{ reviewAllClosed ? '已闭环' : (openNcCount + ' 待闭环') }}</span></button>
+          </div>
+          <div class="check-overview" role="group" aria-label="检查得分与进度概览">
+            <div class="ov-score">
+              <strong>{{ totalScore }}<small>/ {{ maxTotalScore }}</small></strong>
+              <div class="ov-score-side">
+                <span>得分 <small>{{ progressPct }}%</small></span>
+                <div class="progress" role="progressbar" aria-label="检查得分进度" :aria-valuenow="progressPct" aria-valuemin="0" aria-valuemax="100"><span :style="{ width: progressPct + '%' }"></span></div>
+              </div>
+            </div>
+            <div class="ov-counts">
+              <span class="ov-count ok"><strong>{{ subCounts.pass }}</strong>符合</span>
+              <span class="ov-count bad"><strong>{{ subCounts.fail }}</strong>不符合</span>
+              <span class="ov-count warn"><strong>{{ subCounts.pending }}</strong>未检</span>
+              <span class="ov-count muted"><strong>{{ subCounts.na }}</strong>不适用</span>
+            </div>
+            <div class="ov-nc" :class="{ empty: !ncs.length }" :title="ncs.length ? ('不符合项 ' + ncs.length + ' 张，其中 ' + openNcCount + ' 项待闭环') : '暂无不符合项'">
+              <strong>{{ ncs.length }}</strong><span>NC<template v-if="ncs.length"> · {{ openNcCount }} 待闭环</template></span>
+            </div>
+          </div>
         </div>
 
         <div v-if="receiptReport" class="receipt-report" :class="{ 'has-error': receiptReport.files.some(f => !f.ok) }" role="status" aria-live="polite">
@@ -1427,86 +1542,30 @@
         </div>
 
         <div v-if="!reviewMode" id="panel-check" role="tabpanel" aria-labelledby="tab-check">
-        <!-- 第 3 阶段：本地离线 AI 状态 / 模型选择 / 批量识别 / 设置 -->
-        <ai-console ref="aiConsole" :record="record" :batch="aiBatch" :ai-busy="aiBusy"
-                    @batch-start="startAiBatch(false)" @batch-cancel="cancelAiBatch" @batch-retry="startAiBatch(true)" @batch-dismiss="dismissAiBatch"></ai-console>
-
-        <div class="score-ribbon">
-          <div class="score-hero">
-            <div class="score-big">{{ totalScore }}<span>/ {{ maxTotalScore }}</span></div>
-            <div class="score-hero-side">
-              <div class="score-caption">检查总得分 <small>{{ progressPct }}%</small></div>
-              <div class="progress wide" role="progressbar" aria-label="检查得分进度" :aria-valuenow="progressPct" aria-valuemin="0" aria-valuemax="100"><span :style="{ width: progressPct + '%' }"></span></div>
-            </div>
+        <!-- 签字确认：核心步骤，始终可见 -->
+        <section class="sig-panel panel" aria-labelledby="sigPanelTitle">
+          <div class="sig-panel-head">
+            <h2 id="sigPanelTitle">签字确认</h2>
+            <span class="sig-pill" :class="{ done: signedRoleCount === sigRoles.length }">已签 {{ signedRoleCount }}/{{ sigRoles.length }}</span>
+            <span class="sig-panel-tip" title="多人姓名用顿号、逗号或分号分隔；已签的人可直接修改签名位下的姓名，未签的姓名保留为待签位，导出时每人一格。回执责任人签名保存在对应 NC 的整改记录中。" aria-label="签字说明：多人姓名用顿号、逗号或分号分隔；已签的人可直接修改签名位下的姓名，未签的姓名保留为待签位，导出时每人一格。"><sa-icon name="info" :size="14"/></span>
           </div>
-          <div class="ribbon-stats">
-            <div><strong class="ok">{{ subCounts.pass }}</strong><span>符合</span></div>
-            <div><strong class="bad">{{ subCounts.fail }}</strong><span>不符合</span></div>
-            <div><strong class="warn">{{ subCounts.pending }}</strong><span>未检</span></div>
-            <div><strong class="muted">{{ subCounts.na }}</strong><span>不适用</span></div>
-          </div>
-          <div class="ribbon-nc" :class="{ empty: !ncs.length }">
-            <span class="ribbon-nc-num">{{ ncs.length }}</span>
-            <span>NC 卡片 · {{ openNcCount }} 项待闭环</span>
-          </div>
-        </div>
-
-        <!-- 检查信息与签字 -->
-        <section class="meta-card panel">
-          <button type="button" class="meta-toggle" :aria-expanded="showMeta ? 'true' : 'false'" aria-controls="metaBody" @click="showMeta = !showMeta">
-            <div><span class="eyebrow">INSPECTION INFO</span><h2>检查信息与签字</h2></div>
-            <sa-icon name="chevron-down" :class="{ rot: showMeta }"/>
-          </button>
-          <div class="meta-body" id="metaBody" v-show="showMeta">
-            <div class="form-row final-title-row-wrap">
-              <label for="recDocTitle">最终报告标题（可编辑 · 用于列表卡片、手机端与 Word/PDF 导出）</label>
-              <div class="final-title-row">
-                <input id="recDocTitle" class="input" v-model="record.meta.document_title" maxlength="120" placeholder="最终报告标题，可直接手动修改" @input="markDirty">
-                <button type="button" class="btn small ghost" title="按受检对象名称与模板标题规则重新生成" @click="regenerateRecordTitle"><sa-icon name="refresh" :size="14"/>按规则重新生成</button>
+          <div class="sign-grid">
+            <div class="sign-item" v-for="s in sigRoles" :key="s.key">
+              <div class="sign-head">
+                <label :for="'sigInput-' + s.key">{{ s.label }}</label>
+                <input :id="'sigInput-' + s.key" class="input" v-model="record.meta.signatures[s.key]" placeholder="姓名，多人用顿号 / 逗号分隔" @input="onSignatureNamesInput(s)">
               </div>
-              <p class="hint">模板：<code>{{ record.meta.template_name || '过程监督检查记录' }}</code><span v-if="record.meta.title_template"> · 标题格式：<code>{{ record.meta.title_template }}</code></span></p>
-            </div>
-            <div class="meta-grid">
-              <div class="form-row">
-                <label for="recTitlePrefix">受检对象名称（工序 / 部门 / 供方名称等）</label>
-                <input id="recTitlePrefix" class="input" v-model="record.meta.title_prefix" maxlength="60" placeholder="如：精密加工一工序 / 勤宇" @input="markDirty">
-              </div>
-              <div class="form-row">
-                <label for="recCheckDate">检查日期</label>
-                <input id="recCheckDate" type="date" class="input" v-model="record.meta.check_date" @input="markDirty">
-              </div>
-              <div class="form-row">
-                <label for="recId">记录编号</label>
-                <input id="recId" class="input mono" :value="record.meta.record_id" readonly>
-              </div>
-              <div class="form-row">
-                <label for="recStatus">记录状态</label>
-                <select id="recStatus" class="input" v-model="record.meta.status" @change="markDirty">
-                  <option value="draft">草稿（现场检查中）</option>
-                  <option value="completed">已完成（待整改评审）</option>
-                  <option value="closed">已归档</option>
-                </select>
-              </div>
-            </div>
-            <div class="sign-grid">
-              <div class="sign-item" v-for="s in sigRoles" :key="s.key">
-                <label :for="'sigInput-' + s.key">{{ s.label }}签字</label>
-                <div class="sign-control">
-                  <input :id="'sigInput-' + s.key" class="input" v-model="record.meta.signatures[s.key]" :placeholder="s.placeholder" @input="markDirty">
+              <div class="signature-strip" :class="{ empty: !signerSlots(s).length }">
+                <div class="signature-entry" v-for="slot in signerSlots(s)" :key="slot.id">
+                  <button type="button" class="signature-preview" :aria-label="'重签' + (slot.name || s.label) + '的签名'" @click="openSignature(s, slot)">
+                    <img :src="slot.image" :alt="(slot.name || s.label) + '的手写签名'">
+                  </button>
+                  <input class="signature-name" :value="slot.name" :aria-label="(slot.name || s.label) + '的姓名'" placeholder="姓名（可选）" @change="renameSigner(s, slot, $event)" @keydown.enter.prevent="$event.target.blur()">
+                  <button type="button" class="signature-remove" title="移除该签名" :aria-label="'移除' + (slot.name || s.label) + '的手写签名'" @click="removeSignature(slot)"><sa-icon name="x" :size="11"/></button>
                 </div>
-                <div class="signature-strip" :class="{ empty: !signerSlots(s).length }">
-                  <div class="signature-entry" v-for="slot in signerSlots(s)" :key="s.key + '-' + slot.index">
-                    <button type="button" class="signature-preview" :aria-label="'重签' + (slot.name || s.label) + '的签名'" @click="openSignature(s, slot.index, slot.name)">
-                      <img :src="slot.image" :alt="(slot.name || s.label) + '的手写签名'">
-                      <span>{{ slot.name || s.label }}</span>
-                    </button>
-                    <button type="button" class="signature-remove" title="移除该签名" :aria-label="'移除' + (slot.name || s.label) + '的手写签名'" @click="removeSignature(s.key, slot.index)"><sa-icon name="x" :size="11"/></button>
-                  </div>
-                  <button type="button" class="signature-add" :aria-label="'添加' + s.label + '签名'" @click="addSignature(s)"><sa-icon name="pen" :size="14"/>{{ signerSlots(s).length ? '继续签字' : '点击签字' }}</button>
-                </div>
+                <button type="button" class="signature-add" :class="{ 'is-empty': !signerSlots(s).length }" :aria-label="'添加' + s.label + '签名'" :title="'为' + s.label + '手写签字；多人可继续添加，每个人独立签名'" @click="addSignature(s)"><sa-icon name="pen" :size="14"/>{{ signerSlots(s).length ? '继续签字' : '点击签字' }}</button>
               </div>
             </div>
-            <p class="hint meta-hint"><sa-icon name="info" :size="14"/>多人姓名请用顿号、逗号或分号分隔；每个人独立签名，导出时按实际签字位生成签名表。责任部门回执中的责任人电子签名保存在对应 NC 的整改记录。</p>
           </div>
         </section>
 
@@ -1560,6 +1619,9 @@
             <div class="col-head">
               <div><div class="eyebrow">ON-SITE CHECKLIST</div><h2>检查项目</h2></div>
               <div class="col-tools">
+                <button v-if="aiPendingCount > 0 && !batchShow" type="button" class="btn small secondary ai-batch-trigger" :disabled="!!aiBusy" title="对全部待分析的现场照片逐张运行本地 AI 识别，可随时中断" @click="startAiBatch(false)">
+                  <sa-icon name="sparkles" :size="14"/><span>AI 识别照片</span><span class="ai-count">（{{ aiPendingCount }}）</span>
+                </button>
                 <span class="muted small">{{ items.length }} 项 · {{ totalSubs }} 个核查点</span>
                 <button class="text-btn" @click="toggleAll">
                   <sa-icon name="chevron-down" :size="15" :class="{ rot: allCollapsed }"/>{{ allCollapsed ? '全部展开' : '全部收起' }}
@@ -1567,8 +1629,36 @@
               </div>
             </div>
 
+            <!-- 批量识别进度：只在有照片被分析时出现在检查项目上方 -->
+            <div v-if="batchShow" class="ai-batch ai-batch-inline">
+              <div class="ai-batch-top">
+                <div class="ai-batch-text">
+                  <sa-icon :name="aiBatch.running ? 'cpu' : (aiBatch.failed.length ? 'alert-triangle' : 'check')" :size="14" :class="{ spin: aiBatch.running }"/>
+                  <span>{{ batchCurrentText || batchSummaryText }}</span>
+                </div>
+                <div class="ai-batch-tools">
+                  <span class="ai-batch-pct">{{ batchPct }}%</span>
+                  <button v-if="aiBatch.running" type="button" class="btn tiny ai-stop-btn" :disabled="aiBatch.aborted" @click="cancelAiBatch"><sa-icon name="stop" :size="13"/>{{ aiBatch.aborted ? '正在中断…' : '中断' }}</button>
+                  <button v-if="!aiBatch.running && aiBatch.failed.length" type="button" class="btn tiny ai-retry-btn" @click="startAiBatch(true)"><sa-icon name="rotate-ccw" :size="13"/>重试失败（{{ aiBatch.failed.length }}）</button>
+                  <button v-if="!aiBatch.running" type="button" class="ai-icon-btn" title="收起批量识别结果" aria-label="收起批量识别结果" @click="dismissAiBatch"><sa-icon name="x" :size="14"/></button>
+                </div>
+              </div>
+              <div class="ai-batch-bar" role="progressbar" aria-label="批量识别进度" :aria-valuenow="batchPct" aria-valuemin="0" aria-valuemax="100"><span :style="{ width: batchPct + '%' }"></span></div>
+              <div v-if="aiBatch.failed && aiBatch.failed.length" class="ai-batch-fails">
+                <div class="ai-batch-fail" v-for="(f, i) in aiBatch.failed" :key="i">
+                  <strong>{{ f.label }} · {{ f.filename }} · {{ f.modeLabel || aiModeShort(f.mode) }}</strong>
+                  <span>{{ f.error }}</span>
+                </div>
+              </div>
+            </div>
+
             <div class="item-list">
-              <article class="check-item" v-for="item in items" :key="item.item_no"
+              <template v-for="(item, idx) in items" :key="item.item_no">
+              <div class="group-heading item-group-head" v-if="itemGroupChanged(idx)">
+                <span class="group-section-tag" v-if="item.section">{{ item.section }}</span>
+                <span class="group-cat-text" v-if="item.category">{{ item.category }}</span>
+              </div>
+              <article class="check-item"
                        :class="['item-' + itemStatus(item), { collapsed: isCollapsed(item) }]">
                 <div class="item-head" @click="toggleCollapse(item)">
                   <div class="item-no">{{ String(item.item_no).padStart(2, '0') }}</div>
@@ -1576,6 +1666,7 @@
                     <div class="item-title-row">
                       <h3>检查项 {{ item.item_no }}</h3>
                       <span class="item-status" :class="'is-' + itemStatus(item)">{{ itemStatusLabel(item) }}</span>
+                      <span class="item-source-label" v-if="item.source_label" title="源检查表中的原始题号">原题号 {{ item.source_label }}</span>
                     </div>
                     <p>{{ item.sub_items.length }} 个核查子问题</p>
                   </div>
@@ -1621,7 +1712,7 @@
                     <div class="item-photo-head">
                       <span class="item-photo-title"><sa-icon name="camera" :size="14"/>现场照片与 AI 识图<span class="photo-count" v-if="item.photos && item.photos.length">{{ item.photos.length }} 张</span></span>
                       <div class="item-photo-tools">
-                        <button type="button" class="ai-deep-toggle" :class="{ active: aiDeep }" :aria-pressed="aiDeep ? 'true' : 'false'" title="开启后，“纸质记录转文字”改用本机视觉大模型深度识别（适用于手写潦草或复杂表格）" @click="aiDeep = !aiDeep"><sa-icon name="sparkles" :size="12"/>纸质记录深度识别（手写/复杂表格）</button>
+                        <button type="button" class="ai-deep-toggle" :class="{ active: isAiDeep('item:' + item.item_no) }" :aria-pressed="isAiDeep('item:' + item.item_no) ? 'true' : 'false'" title="开启后，当前检查项的“纸质记录转文字”改用本机视觉大模型深度识别（适用于手写潦草或复杂表格），不影响其他检查项" @click="toggleAiDeep('item:' + item.item_no)"><sa-icon name="sparkles" :size="12"/>纸质记录深度识别（手写/复杂表格）</button>
                         <label class="photo-add small item-photo-add" :class="{ uploading: uploading.kind === 'item' && uploading.itemNo === item.item_no }" role="button" tabindex="0" :aria-disabled="uploading.kind === 'item' && uploading.itemNo === item.item_no ? 'true' : 'false'" :aria-label="'为检查项 ' + item.item_no + ' 添加现场照片'" @keydown.enter.self.prevent="$event.currentTarget.click()" @keydown.space.self.prevent="$event.currentTarget.click()">
                           <input type="file" accept="image/*" multiple tabindex="-1" :disabled="uploading.kind === 'item' && uploading.itemNo === item.item_no" @change="onItemFiles($event, item.item_no)">
                           <sa-icon :name="uploading.kind === 'item' && uploading.itemNo === item.item_no ? 'refresh' : 'camera'" :size="15" :class="{ spin: uploading.kind === 'item' && uploading.itemNo === item.item_no }"/>
@@ -1642,7 +1733,7 @@
                           </div>
                         </div>
                         <div class="ai-photo-btns">
-                          <button type="button" v-for="m in aiModes" :key="m.key" class="ai-photo-btn" :class="['m-' + m.key, { active: itemPhotoBusy(item, p, m.key), on: m.key === 'record_transcribe' && aiDeep }]" :disabled="!!aiBusy || aiBatch.running || !!uploading.kind" :title="m.title" @click="runItemAi(item, p, m.key)">
+                          <button type="button" v-for="m in aiModes" :key="m.key" class="ai-photo-btn" :class="['m-' + m.key, { active: itemPhotoBusy(item, p, m.key), on: m.key === 'record_transcribe' && isAiDeep('item:' + item.item_no) }]" :disabled="!!aiBusy || aiBatch.running || !!uploading.kind" :title="m.title" @click="runItemAi(item, p, m.key)">
                             <sa-icon :name="itemPhotoBusy(item, p, m.key) ? 'refresh' : m.icon" :size="12" :class="{ spin: itemPhotoBusy(item, p, m.key) }"/><span>{{ itemPhotoBusy(item, p, m.key) ? m.busy : m.label }}</span>
                           </button>
                         </div>
@@ -1675,6 +1766,7 @@
                   </div>
                 </div>
               </article>
+              </template>
             </div>
           </section>
 
@@ -1692,7 +1784,7 @@
             <div v-else class="nc-list">
               <nc-card v-for="nc in record.nc_records" :key="nc.nc_id" :nc="nc" :record="record"
                        :uploading-kind="uploading.ncId === nc.nc_id ? uploading.kind : ''"
-                       :ai-busy="aiBusy" :ai-deep="aiDeep" @toggle-deep="aiDeep = !aiDeep"
+                       :ai-busy="aiBusy" :ai-deep="isAiDeep('nc:' + nc.nc_id)" @toggle-deep="toggleAiDeep('nc:' + nc.nc_id)"
                        @dirty="markDirty" @remove="removeNc(nc)" @upload="uploadPhotos"
                        @remove-photo="removePhoto" @preview="previewPhoto" @sync-resp="syncRespFromNc(nc)" @ai-run="runNcAi"></nc-card>
             </div>

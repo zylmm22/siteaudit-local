@@ -9,9 +9,9 @@ from openpyxl import load_workbook
 
 from services.errors import ParseError
 from services.parsers.common import (
-    default_max_score_from_header,
-    find_header,
+    find_layout,
     normalize_cell,
+    renumber_items_if_needed,
     rows_to_items,
 )
 
@@ -45,12 +45,40 @@ def parse_excel(data: bytes) -> tuple[list[dict], list[str], int]:
                 continue
             max_row = min(ws.max_row, 5000)
             max_col = min(ws.max_column, 60)
-            grid = [
-                [_cell_text(ws.cell(row=r, column=c).value) for c in range(1, max_col + 1)]
-                for r in range(1, max_row + 1)
-            ]
+            grid: list[list[str]] = []
+            row_styles: list[dict] = []
+            for row_cells in ws.iter_rows(min_row=1, max_row=max_row, min_col=1, max_col=max_col):
+                vals: list[str] = []
+                bold = False
+                fill = False
+                max_sz = 0.0
+                for cell in row_cells:
+                    vals.append(_cell_text(cell.value))
+                    if cell.value is None:
+                        continue
+                    font = cell.font
+                    if font is not None:
+                        if font.bold:
+                            bold = True
+                        try:
+                            sz = float(font.sz or 0)
+                        except (TypeError, ValueError):
+                            sz = 0.0
+                        if sz > max_sz:
+                            max_sz = sz
+                    fl = cell.fill
+                    try:
+                        if fl is not None and getattr(fl, "fill_type", None) not in (None, "none"):
+                            fg = getattr(fl, "fg_color", None)
+                            rgb = getattr(fg, "rgb", None) if fg is not None else None
+                            if isinstance(rgb, str) and rgb.upper() not in ("00000000", "FFFFFFFF"):
+                                fill = True
+                    except Exception:
+                        pass
+                grid.append(vals)
+                row_styles.append({"bold": bold, "large": max_sz >= 13, "fill": fill, "font_size": max_sz})
             # 合并单元格：仅对“同一行内的横向合并”填充值保持列对齐；
-            # 纵向合并的后续行保持空值，交由 merge_continuations 合并回上一项，避免序号/满分被复制成新检查项。
+            # 纵向合并的后续行保持空值，交由 rows_to_items 的续行规则合并回上一评分项。
             for merged in ws.merged_cells.ranges:
                 if merged.min_row > max_row or merged.min_col > max_col or merged.min_row < 1:
                     continue
@@ -60,15 +88,23 @@ def parse_excel(data: bytes) -> tuple[list[dict], list[str], int]:
                 for c in range(merged.min_col, min(merged.max_col, max_col) + 1):
                     if c != merged.min_col:
                         grid[merged.min_row - 1][c - 1] = top_left
-            header = find_header(grid, scan_rows=min(20, len(grid)))
-            if header is None:
+            layout = find_layout(grid, row_styles=row_styles, scan_rows=min(20, len(grid)))
+            if layout is None:
                 continue
             found_header = True
-            header_idx, mapping = header
-            sheet_default = default_max_score_from_header(grid[header_idx], mapping)
+            header_idx = layout["header_idx"]
+            mapping = layout["mapping"]
+            sheet_default = layout["default_max_score"]
             default_max = sheet_default
             items, item_warnings = rows_to_items(
-                grid[header_idx + 1 :], mapping, default_max_score=sheet_default, unwrap_pdf=False, merge_continuations=True
+                grid[header_idx + 1 :],
+                mapping,
+                default_max_score=sheet_default,
+                unwrap_pdf=False,
+                merge_continuations=True,
+                row_styles=row_styles[header_idx + 1 :],
+                initial_section=layout["initial_section"],
+                initial_category=layout["initial_category"],
             )
             if items:
                 all_items.extend(items)
@@ -81,9 +117,11 @@ def parse_excel(data: bytes) -> tuple[list[dict], list[str], int]:
 
     if not found_header:
         raise ParseError(
-            "未在 Excel 中找到包含“检查项目”与“序号/分值”等列的表头。"
-            "若上传的是供应商自评说明页（提供审核文件/评分标准栏），请改用对应的检查题目表（如含“检查项目”列的工作表）上传。"
+            "未在 Excel 中找到可识别的检查表表头：需要包含“检查项目/检查内容”等题目列，"
+            "或包含“评分/得分/分值”等评分列（支持 A/B/C 分类 + 每题单独评分的调查表）。"
         )
     if not all_items:
         raise ParseError("Excel 表格中没有解析到有效检查项，请检查“检查项目”列是否有文字。")
+    if renumber_items_if_needed(all_items):
+        warnings.append(f"多个工作表的检查项序号存在重复，已统一重排为 1..{len(all_items)}。")
     return all_items, warnings, default_max
