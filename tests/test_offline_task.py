@@ -8,7 +8,7 @@ import hashlib
 
 from conftest import build_sample_record
 from services.domain import normalize_record
-from services.mobile_sync import sync_mobile_form
+from services.mobile_sync import sync_mobile_form, with_signature_baseline
 from services.offline_task import build_offline_task, offline_task_filename, render_offline_task_html
 
 
@@ -101,7 +101,7 @@ def test_stale_signature_from_task_does_not_overwrite_pc_resign(sample_template,
     # 任务发出后，PC 端把组长签名改签成另一张图
     pc_new = _sig_url(b"pc-resigned-later")
     pc = copy.deepcopy(before)
-    pc["meta"]["signature_images"]["leader"] = pc_new
+    pc["meta"]["signers"]["leader"][0]["image"] = pc_new
     storage.save_record(normalize_record(pc))
 
     # 1) 检查员没重签：回传仍是下发时的旧图 + 基线 → 保留 PC 新签名
@@ -151,6 +151,8 @@ def test_return_without_baseline_only_fills_empty_signature_slots(sample_templat
 
 def test_multiple_signers_are_merged_and_cleared_independently(sample_template, storage, sample_photo_bytes, signature_data_url):
     rec = build_sample_record(sample_template, storage, sample_photo_bytes, signature_data_url)
+    # 本用例专门覆盖旧协议（仅凭 signature_baseline + 旧镜像字段）的回传兼容：先移除规范记录再按旧字段规范化
+    rec["meta"].pop("signers", None)
     rec["meta"]["signatures"]["leader"] = "李组长、王组长"
     rec["meta"]["signature_images"]["leader"] = [signature_data_url, ""]
     rec = normalize_record(rec)
@@ -171,7 +173,7 @@ def test_multiple_signers_are_merged_and_cleared_independently(sample_template, 
     # PC 后来重签第一位；旧包仍携带原图，回传时不得覆盖 PC 新签，第二位的新签仍合并。
     pc_new = _sig_url(b"pc-first-leader")
     pc = copy.deepcopy(out)
-    pc["meta"]["signature_images"]["leader"] = [pc_new, drawn]
+    pc["meta"]["signers"]["leader"][0]["image"] = pc_new
     storage.save_record(normalize_record(pc))
     ret2 = copy.deepcopy(before)
     ret2["meta"]["signature_images"]["leader"] = [signature_data_url, drawn]
@@ -198,6 +200,102 @@ def test_multiple_signers_are_merged_and_cleared_independently(sample_template, 
     out = storage.get_record("GCJL-2026-001")
     assert "leader" not in out["meta"].get("signature_images", {})
     assert out["meta"]["signatures"]["leader"] == "李组长、王组长"
+
+
+def test_signer_manifest_and_tasks_carry_stable_ids_and_pending_names(sample_template, storage, signature_data_url):
+    rec = build_sample_record(sample_template, storage, signature=signature_data_url)
+    rec["meta"]["signers"]["leader"] = [
+        {"id": "sg-li", "name": "李组长", "image": signature_data_url},
+        {"id": "sg-wang", "name": "王组长", "image": ""},
+        {"id": "sg-zhao", "name": "赵组长", "image": ""},
+    ]
+    rec = normalize_record(rec)
+    storage.save_record(rec)
+    task = build_offline_task(storage.get_record("GCJL-2026-001"), storage)["record"]
+    entries = task["meta"]["signers"]["leader"]
+    assert [(e["name"], bool(e["image"])) for e in entries] == [("李组长", True), ("王组长", False), ("赵组长", False)]
+    assert len({e["id"] for e in entries}) == 3
+    manifest = task["meta"]["signature_manifest"]["leader"]
+    assert [m["id"] for m in manifest] == [e["id"] for e in entries]
+    assert manifest[0]["fp"] == _fingerprint(signature_data_url) and manifest[1]["fp"] == ""
+
+
+def test_new_protocol_clears_last_signer_and_keeps_pending_name(sample_template, storage, signature_data_url):
+    rec = normalize_record(build_sample_record(sample_template, storage, signature=signature_data_url))
+    rec["meta"]["signatures"]["leader"] = "李组长"
+    storage.save_record(normalize_record(rec))
+    before = storage.get_record("GCJL-2026-001")
+    task = build_offline_task(before, storage)["record"]
+    signer_id = task["meta"]["signers"]["leader"][0]["id"]
+    mob = copy.deepcopy(task)
+    mob["meta"]["signers"]["leader"][0]["image"] = ""  # 手机/离线页清除唯一的签名
+    sync_mobile_form(mob, [], storage)
+    out = storage.get_record("GCJL-2026-001")
+    entries = out["meta"]["signers"]["leader"]
+    assert len(entries) == 1 and entries[0]["id"] == signer_id and entries[0]["name"] == "李组长" and entries[0]["image"] == ""
+    assert "leader" not in out["meta"].get("signature_images", {})
+    # 再次下发：该位仍以待签身份出现在清单里（指纹为空），重新签字复用同一个 id
+    task2 = build_offline_task(out, storage)["record"]
+    assert task2["meta"]["signature_manifest"]["leader"] == [{"id": signer_id, "name": "李组长", "fp": ""}]
+    mob2 = copy.deepcopy(task2)
+    drawn = _sig_url(b"leader-redrawn")
+    mob2["meta"]["signers"]["leader"][0]["image"] = drawn
+    sync_mobile_form(mob2, [], storage)
+    again = storage.get_record("GCJL-2026-001")
+    assert again["meta"]["signers"]["leader"][0]["id"] == signer_id
+    assert again["meta"]["signature_images"]["leader"] == drawn
+
+
+def test_new_protocol_concurrent_appends_and_resigns_never_overwrite_pc(sample_template, storage, signature_data_url):
+    rec = normalize_record(build_sample_record(sample_template, storage, signature=signature_data_url))
+    rec["meta"]["signatures"]["leader"] = "李组长"
+    storage.save_record(normalize_record(rec))
+    before = storage.get_record("GCJL-2026-001")
+    task = build_offline_task(before, storage)["record"]
+    first_id = task["meta"]["signers"]["leader"][0]["id"]
+
+    # PC 在任务发出后：改签李组长 + 现场新增王组长；手机离线包则仍是旧图，并现场新签了张组长
+    pc_new = _sig_url(b"pc-resign-first")
+    pc = copy.deepcopy(before)
+    pc["meta"]["signers"]["leader"][0]["image"] = pc_new
+    pc["meta"]["signers"]["leader"].append({"id": "sg-pc-new-leader", "name": "王组长", "image": _sig_url(b"pc-new-second")})
+    storage.save_record(normalize_record(pc))
+
+    mob = copy.deepcopy(task)
+    mob["meta"]["signers"]["leader"].append({"id": "sg-mob-new-leader", "name": "", "image": _sig_url(b"mob-new-second")})
+    sync_mobile_form(mob, [], storage)
+    out = storage.get_record("GCJL-2026-001")
+    entries = out["meta"]["signers"]["leader"]
+    assert [e["id"] for e in entries] == [first_id, "sg-pc-new-leader", "sg-mob-new-leader"]
+    assert entries[0]["image"] == pc_new  # 手机未重签该位：PC 改签保留
+    assert entries[1]["name"] == "王组长" and entries[2]["image"] == _sig_url(b"mob-new-second")
+    assert all(e["image"] != _sig_url(b"mob-new-second") for e in entries[:2])
+
+    # 手机与 PC 同时重签同一位：保留 PC 的新图（离线旧包不得用陈旧修改覆盖 PC）
+    mob2 = copy.deepcopy(task)
+    mob2["meta"]["signers"]["leader"][0]["image"] = _sig_url(b"mob-resign-stale")
+    sync_mobile_form(mob2, [], storage)
+    final = storage.get_record("GCJL-2026-001")["meta"]["signers"]["leader"]
+    assert final[0]["image"] == pc_new
+    assert [e["id"] for e in final] == [first_id, "sg-pc-new-leader", "sg-mob-new-leader"]
+
+
+def test_previous_protocol_client_clearing_only_signature_sends_empty_image_field(sample_template, storage, signature_data_url):
+    rec = normalize_record(build_sample_record(sample_template, storage, signature=signature_data_url))
+    storage.save_record(rec)
+    before = storage.get_record("GCJL-2026-001")
+    baseline = with_signature_baseline(before)["meta"]["signature_baseline"]
+    # 上一版客户端清空组长唯一签名后会删掉 role 键，但整个 signature_images 对象（{}）仍随包回传
+    ret = copy.deepcopy(before)
+    ret["meta"].pop("signers", None)
+    ret["meta"]["signature_images"] = {}
+    ret["meta"]["signatures"]["leader"] = "李组长"
+    ret["meta"]["signature_baseline"] = baseline
+    sync_mobile_form(ret, [], storage)
+    out = storage.get_record("GCJL-2026-001")
+    entries = out["meta"]["signers"]["leader"]
+    assert len(entries) == 1 and entries[0]["name"] == "李组长" and entries[0]["image"] == ""
+    assert "leader" not in out["meta"].get("signature_images", {})
 
 
 def test_offline_return_json_merges_inline_photos_and_signatures(sample_template, storage, sample_photo_bytes, signature_data_url):

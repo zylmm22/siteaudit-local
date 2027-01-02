@@ -17,6 +17,7 @@ FIELD_ITEM_TEXT = "item_text"
 FIELD_RECORD = "record"
 FIELD_RESP_DEPT = "resp_dept"
 FIELD_RESP_PERSON = "resp_person"
+FIELD_EVIDENCE = "evidence"
 
 FIELD_LABELS = {
     FIELD_ITEM_NO: "序号",
@@ -26,6 +27,7 @@ FIELD_LABELS = {
     FIELD_RECORD: "检查记录",
     FIELD_RESP_DEPT: "责任部门",
     FIELD_RESP_PERSON: "责任人",
+    FIELD_EVIDENCE: "审核证据/说明",
 }
 
 _TERMINAL_PUNCT = re.compile(r"[。！？!?；;]\s*$")
@@ -64,15 +66,17 @@ def detect_header_field(cell_text: str) -> str | None:
         return FIELD_RESP_DEPT
     if any(k in t for k in ("责任人", "负责人", "担当人", "整改人")):
         return FIELD_RESP_PERSON
+    if any(k in t for k in ("简单描述", "提供实物", "审核时查看", "审核文件", "查看证据", "证据材料", "评分说明", "审核说明", "评价说明", "审核证据")):
+        return FIELD_EVIDENCE
     if any(k in t for k in ("检查记录", "检查情况", "问题描述", "不符合描述", "记录情况", "现场记录")):
         return FIELD_RECORD
     if any(k in t for k in ("检查得分", "实得分", "得分", "评分")):
         return FIELD_SCORE
     if any(k in t for k in ("分值", "标准分", "满分", "配分", "基准分", "权重")):
         return FIELD_MAX_SCORE
-    if any(k in t for k in ("检查项目", "检查内容", "检查条款", "检查要素", "审核内容", "检查要求", "检查点", "项目内容")):
+    if any(k in t for k in ("检查项目", "检查内容", "检查条款", "检查要素", "审核内容", "审核项目", "审核条目", "检查要求", "检查点", "项目内容", "检查题目", "检查问题", "检查条目", "核查项目", "核查内容", "评估项目", "调查项目", "调查内容")):
         return FIELD_ITEM_TEXT
-    if low in ("项目", "内容", "条款", "检查项"):
+    if low in ("项目", "内容", "条款", "检查项", "题目", "问题", "检查题目", "调查项"):
         return FIELD_ITEM_TEXT
     return None
 
@@ -195,23 +199,247 @@ def _is_summary_row(item_no: str, item_text: str) -> bool:
     return False
 
 
+_NUMBER_CELL_RE = re.compile(r"^\d{1,3}(?:\.\d+)?\s*分?$")
+_SECTION_HEADING_RE = re.compile(r"(?:部分|篇|章|模块|板块)\s*(?:[（(][^（）()]{1,20}[）)])?\s*$")
+_CATEGORY_HEADING_RE = re.compile(
+    r"^(?:[A-Za-zＡ-Ｚａ-ｚ]\s*[\.、．]|[一二三四五六七八九十]+\s*[、.．]|[（(][A-Za-zＡ-Ｚａ-ｚ一二三四五六七八九十]+[）)]|\d+\.\d+\s*)"
+)
+_NOTE_PREFIX_RE = re.compile(r"^(?:注|备注|说明|填写说明|评分规则|评分说明|温馨提示|提示)[:：]?")
+_QUESTION_WORDS = ("是否", "能否", "有无", "有没有", "如何", "哪些", "什么", "吗")
+
+
+def _is_number_cell(text: str) -> bool:
+    return bool(_NUMBER_CELL_RE.match(compact(text)))
+
+
+def _looks_like_question(text: str) -> bool:
+    t = normalize_cell(text)
+    return ("？" in t) or ("?" in t) or any(k in t for k in _QUESTION_WORDS)
+
+
+def _is_note_text(text: str) -> bool:
+    return bool(_NOTE_PREFIX_RE.match(compact(text)))
+
+
+def _row_style_at(row_styles: list[dict] | None, idx: int) -> dict | None:
+    if row_styles and 0 <= idx < len(row_styles) and isinstance(row_styles[idx], dict):
+        return row_styles[idx]
+    return None
+
+
+def detect_row_heading(row: list[str], style: dict | None = None, allow_style: bool = True) -> tuple[str, str] | None:
+    """判断一行是“大部类/分类标题”而不是评分项或子问题。
+
+    返回 ("section", 文本) / ("category", 文本) / None。
+    强文本信号（“技术部分”“A.技术与标准管理”“一、…”）优先；Excel 的加粗/填充/大字号
+    只作为无编号短标题的补充信号，且整行像表头时禁用样式推断，避免把表头或说明误当分类。
+    """
+    if not row:
+        return None
+    header_hits = sum(1 for c in row if detect_header_field(c))
+    if header_hits >= 2:
+        allow_style = False
+    best: tuple[str, str, int] | None = None
+    seen: set[str] = set()
+    for raw in row:
+        t = re.sub(r"\s+", " ", normalize_cell(raw)).strip()
+        if not t or t in seen:
+            continue
+        seen.add(t)
+        if detect_header_field(t):
+            continue
+        if len(t) > 80 or _looks_like_question(t):
+            continue
+        cand: tuple[str, str, int] | None = None
+        if len(t) <= 50 and _SECTION_HEADING_RE.search(t):
+            cand = ("section", t, 3)
+        elif len(t) <= 80 and _CATEGORY_HEADING_RE.match(t):
+            cand = ("category", t, 2)
+        elif allow_style and style and (style.get("bold") or style.get("fill") or style.get("large")):
+            if len(t) <= 50 and not _is_note_text(t) and not re.search(r"[。；;，,！!]", t) and re.search(r"[\u4e00-\u9fffA-Za-z]", t):
+                cand = ("category", t, 1)
+        if cand is None:
+            continue
+        if best is None or cand[2] > best[2] or (cand[2] == best[2] and len(cand[1]) > len(best[1])):
+            best = cand
+    return (best[0], best[1]) if best else None
+
+
+def _seed_group(rows_before: list[list[str]], styles_before: list[dict] | None = None) -> tuple[str, str]:
+    """从表头之前的行里恢复最近的大部类与分类标题（仅强文本信号）。"""
+    section = ""
+    category = ""
+    for idx, row in enumerate(rows_before):
+        heading = detect_row_heading(row, _row_style_at(styles_before, idx), allow_style=False)
+        if not heading:
+            continue
+        kind, text = heading
+        if kind == "section":
+            section, category = text, ""
+        else:
+            category = text
+    return section, category
+
+
+def _infer_survey_mapping(rows: list[list[str]], header_idx: int) -> dict[str, int] | None:
+    """识别“无标准检查项目表头”的调查/自评表布局。
+
+    典型：A.技术与标准管理 | （题目列无表头） | 评分 | 简单描述并准备实物或文件审核时查看。
+    通过“评分/得分/分值”或“简单描述/审核证据”等表头词定位表头行，再推断题目列与序号列。
+    """
+    header = rows[header_idx]
+    mapping = header_mapping(header)
+    aux_cols = {i for i, c in enumerate(header) if detect_header_field(c) == FIELD_EVIDENCE}
+    score_like = FIELD_SCORE in mapping or FIELD_MAX_SCORE in mapping
+    if not (score_like or aux_cols):
+        return None
+    if any(_looks_like_question(c) and len(normalize_cell(c)) > 15 for c in header):
+        return None
+    data_rows = [r for r in rows[header_idx + 1 :] if any(normalize_cell(c) for c in r)]
+    if not data_rows:
+        return None
+    max_cols = max((len(r) for r in rows[header_idx:]), default=0)
+    if FIELD_ITEM_TEXT not in mapping:
+        excluded = set(mapping.values()) | aux_cols
+        best: tuple[float, int] | None = None
+        for col in range(max_cols):
+            if col in excluded:
+                continue
+            vals = [normalize_cell(r[col]) for r in data_rows if col < len(r) and normalize_cell(r[col])]
+            if not vals:
+                continue
+            q_count = sum(1 for v in vals if _looks_like_question(v))
+            avg_len = sum(len(v) for v in vals) / len(vals)
+            score = avg_len * 2 + q_count * 8
+            if best is None or score > best[0]:
+                best = (score, col)
+        if best is None:
+            return None
+        mapping[FIELD_ITEM_TEXT] = best[1]
+    if FIELD_ITEM_NO not in mapping:
+        text_col = mapping[FIELD_ITEM_TEXT]
+        excluded = set(mapping.values()) | aux_cols
+        best_no: int | None = None
+        for col in range(text_col):
+            if col in excluded:
+                continue
+            vals = [compact(r[col]) for r in data_rows if col < len(r) and compact(r[col])]
+            if not vals:
+                continue
+            numeric = sum(1 for v in vals if re.fullmatch(r"\d{1,3}", v))
+            if numeric / len(vals) >= 0.5:
+                best_no = col
+        if best_no is not None:
+            mapping[FIELD_ITEM_NO] = best_no
+    return mapping
+
+
+def infer_default_max_score(rows: list[list[str]], header_idx: int, mapping: dict[str, int]) -> int:
+    """从表头及表格顶部说明里推断单项默认满分（如“0-4”“满分5分”“5分制”）。"""
+    val = default_max_score_from_header(rows[header_idx], mapping)
+    if val != 5:
+        return val
+    texts: list[str] = []
+    for row in rows[: min(len(rows), header_idx + 3)]:
+        texts.extend(normalize_cell(c) for c in row)
+    blob = " ".join(t for t in texts if t)
+    for pat in (r"0\s*[-~—–至]\s*(\d{1,3})", r"满分\s*(\d{1,3})", r"最高\s*(\d{1,3})\s*分", r"每项\s*(\d{1,3})\s*分", r"单项\s*(\d{1,3})\s*分", r"(\d{1,3})\s*分制"):
+        m = re.search(pat, blob)
+        if m:
+            v = int(m.group(1))
+            if 1 <= v <= 100:
+                return v
+    return 5
+
+
+def find_layout(rows: list[list[str]], row_styles: list[dict] | None = None, scan_rows: int = 20) -> dict | None:
+    """统一表格布局识别：优先标准表头，其次调查/自评表（评分列 + 题目列无表头）。"""
+    header = find_header(rows, scan_rows=min(scan_rows, len(rows)))
+    if header is not None:
+        header_idx, mapping = header
+        section, category = _seed_group(rows[:header_idx], row_styles[:header_idx] if row_styles else None)
+        heading = detect_row_heading(rows[header_idx], _row_style_at(row_styles, header_idx), allow_style=False)
+        if heading and heading[0] == "category":
+            category = heading[1]
+        return {
+            "header_idx": header_idx,
+            "mapping": mapping,
+            "survey": False,
+            "default_max_score": infer_default_max_score(rows, header_idx, mapping),
+            "initial_section": section,
+            "initial_category": category,
+        }
+    best: tuple[int, int, dict[str, int]] | None = None
+    for idx in range(min(scan_rows, len(rows))):
+        mapping = _infer_survey_mapping(rows, idx)
+        if mapping is None:
+            continue
+        score = len(mapping) + (3 if FIELD_ITEM_TEXT in mapping else 0)
+        if best is None or score > best[0]:
+            best = (score, idx, mapping)
+    if best is None:
+        return None
+    _, header_idx, mapping = best
+    section, category = _seed_group(rows[:header_idx], row_styles[:header_idx] if row_styles else None)
+    heading = detect_row_heading(rows[header_idx], _row_style_at(row_styles, header_idx), allow_style=False)
+    if heading:
+        if heading[0] == "section":
+            section, category = heading[1], ""
+        else:
+            category = heading[1]
+    return {
+        "header_idx": header_idx,
+        "mapping": mapping,
+        "survey": True,
+        "default_max_score": infer_default_max_score(rows, header_idx, mapping),
+        "initial_section": section,
+        "initial_category": category,
+    }
+
+
+def renumber_items_if_needed(items: list[dict]) -> bool:
+    """多个工作表/多个 Word 表格合并后若序号冲突，统一重排为全表 1..N；返回是否重排。"""
+    nos = [it.get("item_no") for it in items]
+    if len(set(nos)) == len(nos):
+        return False
+    for seq, it in enumerate(items, start=1):
+        it["item_no"] = seq
+        for i, sub in enumerate(it.get("sub_items", []), start=1):
+            sub["sub_id"] = f"{seq}-{i}"
+    return True
+
+
+def _source_label(category: str, source_no: str) -> str:
+    m = re.match(r"^([A-Za-zＡ-Ｚａ-ｚ]+)\s*[\.、．]", category or "")
+    code = m.group(1) if m else ""
+    if code and source_no:
+        return f"{code}{source_no}"
+    return source_no
+
+
 def rows_to_items(
     rows: list[list[str]],
     mapping: dict[str, int],
     default_max_score: int = 5,
     unwrap_pdf: bool = False,
     merge_continuations: bool = False,
+    row_styles: list[dict] | None = None,
+    initial_section: str = "",
+    initial_category: str = "",
 ) -> tuple[list[dict], list[str]]:
     """把数据行按列映射转换为模板条目（含子问题），并返回提示信息。
 
-    merge_continuations=True（PDF）时，序号为空但“检查项目”有内容的行视为
-    上一检查项跨页续行，合并回上一项的子问题，而不是新建一项。
+    统一模型：**每个带独立评分的行 = 一个评分项（item）**；同一行内拆出的多个问句是该评分项共享分值的
+    sub_items。因此：
+    - “序号 | 分值 | 检查项目(多问)” 的过程检查表 → 每行一个大项，多问共享分值；
+    - “技术部分 / A.技术与标准管理 / 每行一题 + 评分列” 的供方调查表 → 每个问题一个评分项，
+      分类标题只写入 section/category/group_path 元数据，不占评分项；
+    - 分类内重复的 1,2,3 序号在分层模式下统一重排为全表 1..N，同时保留 source_no/source_label。
     """
     warnings: list[str] = []
-    items: list[dict] = []
-    used_numbers: set[int] = set()
-    last_no = 0
-    duplicate_nos: list[int] = []
+    current_section = normalize_cell(initial_section)
+    current_category = normalize_cell(initial_category)
+    records: list[dict] = []
 
     def cell(row: list[str], field: str) -> str:
         col = mapping.get(field)
@@ -219,36 +447,99 @@ def rows_to_items(
             return ""
         return normalize_cell(row[col])
 
-    for row in rows:
+    for r_idx, row in enumerate(rows):
         if not row:
             continue
+        style = _row_style_at(row_styles, r_idx)
         item_no_raw = cell(row, FIELD_ITEM_NO)
         item_text_raw = cell(row, FIELD_ITEM_TEXT)
-        if not item_text_raw.strip():
-            continue  # 空行（例如样本 PDF 中第 3 项所在的空行）直接跳过
-        if _is_summary_row(item_no_raw, item_text_raw):
-            continue
-        # 跨页时可能重复出现的表头行
+        max_raw = cell(row, FIELD_MAX_SCORE)
+        score_raw = cell(row, FIELD_SCORE) if FIELD_SCORE in mapping else ""
+        has_numeric_no = bool(re.fullmatch(r"\d{1,3}", compact(item_no_raw)))
+        numeric_score = _is_number_cell(max_raw) or _is_number_cell(score_raw)
+
+        # 1) 分类/大部类标题：无数字序号、无数字分值，文本命中强标题模式或样式标题
+        if not has_numeric_no and not numeric_score:
+            heading = detect_row_heading(row, style, allow_style=True)
+            if heading:
+                kind, text = heading
+                if kind == "section":
+                    current_section, current_category = text, ""
+                else:
+                    current_category = text
+                continue
+
+        # 2) 重复表头 / 汇总行 / 空文本
         repeated = header_mapping(row)
         if FIELD_ITEM_TEXT in repeated and is_header_mapping(repeated):
             continue
+        if not item_text_raw.strip():
+            continue
+        if _is_summary_row(item_no_raw, item_text_raw):
+            continue
 
-        # 跨页续行/纵向合并续行：仅当映射了“序号”列时，序号为空且检查项目有内容的行才合并回上一项
-        if merge_continuations and FIELD_ITEM_NO in mapping and not item_no_raw.strip() and items:
+        # 3) 续行：仅当没有独立数字序号、没有独立数字分值，且合并开关打开时，并入上一条评分项
+        if merge_continuations and FIELD_ITEM_NO in mapping and not item_no_raw.strip() and records and not numeric_score:
             cont_lines = unwrap_pdf_lines(item_text_raw) if unwrap_pdf else clean_multiline(item_text_raw)
             cont_texts = split_questions(cont_lines)
             if cont_texts:
-                prev = items[-1]
-                merged_texts = [s["text"] for s in prev["sub_items"]] + cont_texts
-                prev["sub_items"] = [
-                    {"sub_id": f"{prev['item_no']}-{i}", "text": text}
-                    for i, text in enumerate(merged_texts, start=1)
-                ]
-                prev["raw_text"] = "\n".join(merged_texts)
+                records[-1]["sub_texts"].extend(cont_texts)
                 continue
 
-        # 序号：优先使用原表数字；缺失时自动补下一个未使用序号
-        parsed_no = _parse_int(item_no_raw, 0)
+        # 4) 评分项
+        max_score = _parse_int(max_raw, 0) if max_raw else 0
+        if max_score <= 0 or max_score > 100:
+            max_score = default_max_score
+        logical_lines = unwrap_pdf_lines(item_text_raw) if unwrap_pdf else clean_multiline(item_text_raw)
+        sub_texts = split_questions(logical_lines)
+        if not sub_texts:
+            continue
+        records.append(
+            {
+                "source_no_raw": item_no_raw.strip(),
+                "max_score": max_score,
+                "sub_texts": sub_texts,
+                "section": current_section,
+                "category": current_category,
+            }
+        )
+
+    hierarchical = any(r["section"] or r["category"] for r in records)
+    items: list[dict] = []
+    duplicate_nos: list[int] = []
+    used_numbers: set[int] = set()
+    last_no = 0
+
+    if hierarchical:
+        for seq, rec in enumerate(records, start=1):
+            item_no = seq
+            source_no = rec["source_no_raw"] if re.fullmatch(r"\d{1,3}", rec["source_no_raw"] or "") else str(seq)
+            source_label = _source_label(rec["category"], source_no)
+            sub_items = [
+                {"sub_id": f"{item_no}-{i}", "text": text}
+                for i, text in enumerate(rec["sub_texts"], start=1)
+            ]
+            item = {
+                "item_no": item_no,
+                "max_score": rec["max_score"],
+                "raw_text": "\n".join(rec["sub_texts"]),
+                "sub_items": sub_items,
+                "source_no": source_no,
+                "source_label": source_label,
+            }
+            if rec["section"]:
+                item["section"] = rec["section"]
+            if rec["category"]:
+                item["category"] = rec["category"]
+            group_path = [p for p in (rec["section"], rec["category"]) if p]
+            if group_path:
+                item["group_path"] = group_path
+            items.append(item)
+        return items, warnings
+
+    # 扁平结构（无分类标题）：保持原有编号行为，兼容旧模板与旧测试
+    for rec in records:
+        parsed_no = _parse_int(rec["source_no_raw"], 0)
         if parsed_no > 0:
             item_no = parsed_no
             if item_no in used_numbers:
@@ -262,26 +553,15 @@ def rows_to_items(
                 item_no += 1
         used_numbers.add(item_no)
         last_no = item_no
-
-        # 分值：原表有数字则采用，否则用表头推断的默认值（通常 5）
-        max_raw = cell(row, FIELD_MAX_SCORE)
-        max_score = _parse_int(max_raw, 0) if max_raw else 0
-        if max_score <= 0 or max_score > 100:
-            max_score = default_max_score
-
-        logical_lines = unwrap_pdf_lines(item_text_raw) if unwrap_pdf else clean_multiline(item_text_raw)
-        sub_texts = split_questions(logical_lines)
-        if not sub_texts:
-            continue
         sub_items = [
             {"sub_id": f"{item_no}-{i}", "text": text}
-            for i, text in enumerate(sub_texts, start=1)
+            for i, text in enumerate(rec["sub_texts"], start=1)
         ]
         items.append(
             {
                 "item_no": item_no,
-                "max_score": max_score,
-                "raw_text": "\n".join(sub_texts),
+                "max_score": rec["max_score"],
+                "raw_text": "\n".join(rec["sub_texts"]),
                 "sub_items": sub_items,
             }
         )

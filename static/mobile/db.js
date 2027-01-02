@@ -7,7 +7,7 @@
  *   ncs    keyPath=id         -> id = "<record_id>::<nc_id>"，按 record_id 索引
  *   photos keyPath=id         -> id = "<record_id>::<nc_id>::<kind>::<photo_id>"，value 含 Blob
  *          kind: before | after | prev
- * 说明：签名 PNG data URL 按第 2 阶段约定存入 task.meta.signatures[role]；
+ * 说明：签名按签字人记录存入 task.meta.signers[role]（[{id, name, image}]），并保留 meta.signature_manifest 供回传按 id 合并；
  *      照片元数据由 photos 仓库重建为 nc.photos_before / rectification.photos_after / prev.onsite_review.photos。
  */
 (function () {

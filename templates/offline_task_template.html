@@ -28,7 +28,6 @@
 .m-result.info { background: var(--m-blue-soft); color: #1f4f74; border: 1px solid rgba(0, 95, 184, .22); }
 .m-result.info .m-icon { color: var(--m-blue); }
 .m-nc-state.state-rejected { background: var(--m-fail-soft); color: var(--m-fail-dark); }
-.m-fetch-btn .m-btn-ico { display: inline-flex; align-items: center; }
 
 /* 离线任务提示条（InfoBar 风格，单行可关闭） */
 .m-offline-tip { display: flex; align-items: center; gap: 6px; min-height: 32px; margin-bottom: 8px; padding: 3px 4px 3px 9px; border-radius: var(--m-ctrl); border: 1px solid rgba(0, 103, 192, .2); background: rgba(0, 103, 192, .07); color: #1f4f74; font-size: 12px; line-height: 1.45; }
@@ -56,7 +55,6 @@
         <span class="m-top-pill" id="pillProgress" title="已检检查项"><small>进度</small><b>0/0</b></span>
         <span class="m-top-pill score" id="pillScore" title="当前得分 / 满分"><small>得分</small><b>0</b><i>/0</i></span>
       </div>
-      <button type="button" class="m-fetch-btn compact" id="btnTopExport" title="导出检查回传文件，通过微信发回审核员" aria-label="导出检查回传文件"><span class="m-btn-ico" id="icoTopExport"></span><span>导出</span></button>
     </div>
   </header>
 
@@ -245,6 +243,9 @@
     return text.slice(-120);
   }
   function isDataImage(val) { return typeof val === 'string' && val.indexOf('data:' + 'image/') === 0; }
+  function newSignerId() {
+    return 'sg-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  }
   function signatureNames(value) {
     if (typeof value !== 'string' || !value.trim() || isDataImage(value)) return [];
     return value.split(/[、,，;；\n]+/).map(function (name) { return name.trim(); }).filter(Boolean);
@@ -253,26 +254,105 @@
     const values = Array.isArray(value) ? value : (typeof value === 'string' ? [value] : []);
     return values.map(function (image) { return isDataImage(image) ? image : ''; });
   }
-  function currentSignatureImages(role) {
-    return signatureImageList((meta().signature_images || {})[role]);
+  // 旧缓存/旧任务迁移：姓名与图片按旧下标配对后立刻固定为带 id 的签字人记录。
+  function signersFromLegacy(m) {
+    const result = {};
+    ROLES.forEach(function (role) {
+      const text = ((m.signatures || {})[role.key]);
+      const legacy = isDataImage(text) ? [text] : [];
+      const stored = signatureImageList((m.signature_images || {})[role.key]);
+      const images = (stored.some(Boolean) ? stored : legacy);
+      const names = signatureNames(text);
+      const count = Math.max(names.length, images.length);
+      const entries = [];
+      for (let i = 0; i < count; i += 1) {
+        const name = names[i] || '';
+        const image = images[i] || '';
+        if (name || image) entries.push({ id: newSignerId(), name: name, image: image });
+      }
+      if (entries.length) result[role.key] = entries;
+    });
+    return result;
+  }
+  function ensureSignersIn(m) {
+    if (!m) return {};
+    if (!m.signers || typeof m.signers !== 'object' || Array.isArray(m.signers)) m.signers = signersFromLegacy(m);
+    const seen = {};
+    ROLES.forEach(function (role) {
+      const list = Array.isArray(m.signers[role.key]) ? m.signers[role.key] : [];
+      const clean = [];
+      list.forEach(function (item) {
+        if (!item || typeof item !== 'object') return;
+        const name = typeof item.name === 'string' ? item.name.trim() : '';
+        const image = isDataImage(item.image) ? item.image : '';
+        if (!name && !image) return;
+        let id = typeof item.id === 'string' ? item.id.trim() : '';
+        if (!id || seen[id]) id = newSignerId();
+        seen[id] = true;
+        clean.push({ id: id, name: name, image: image });
+      });
+      if (clean.length) {
+        var same = Array.isArray(m.signers[role.key]) && clean.length === list.length &&
+          clean.every(function (entry, index) { return entry.id === list[index].id && entry.name === list[index].name && entry.image === list[index].image; });
+        if (!same) m.signers[role.key] = clean;
+      } else if (Object.prototype.hasOwnProperty.call(m.signers, role.key)) {
+        delete m.signers[role.key];
+      }
+    });
+    return m.signers;
+  }
+  function syncLegacySignatures() {
+    const m = meta();
+    const signers = ensureSignersIn(m);
+    const signatures = {};
+    const imagesMap = {};
+    ROLES.forEach(function (role) {
+      const entries = signers[role.key] || [];
+      signatures[role.key] = entries.filter(function (e) { return !!e.name; }).map(function (e) { return e.name; }).join('、');
+      let lastSigned = -1;
+      entries.forEach(function (entry, index) { if (entry.image) lastSigned = index; });
+      if (lastSigned >= 0) {
+        const images = entries.slice(0, lastSigned + 1).map(function (entry) { return entry.image || ''; });
+        imagesMap[role.key] = images.length === 1 ? images[0] : images;
+      }
+    });
+    m.signatures = signatures;
+    m.signature_images = imagesMap;
   }
   function signatureSlots(role) {
-    const names = signatureNames(meta().signatures[role.key]);
-    let images = currentSignatureImages(role.key);
-    const legacy = meta().signatures[role.key];
-    if (!images.some(Boolean) && isDataImage(legacy)) images = [legacy];
-    return images.reduce(function (slots, image, index) {
-      if (image) slots.push({ role: role.key, roleLabel: role.label, index: index, name: names[index] || '', image: image });
-      return slots;
-    }, []);
+    const entries = ensureSignersIn(meta())[role.key] || [];
+    return entries.filter(function (entry) { return !!entry.image; }).map(function (entry, index) {
+      return { id: entry.id, role: role.key, roleLabel: role.label, index: index, name: entry.name || '', image: entry.image };
+    });
   }
   function nextSignature(role) {
-    const names = signatureNames(meta().signatures[role.key]);
-    const images = currentSignatureImages(role.key);
-    const legacy = meta().signatures[role.key];
-    if (!images.some(Boolean) && isDataImage(legacy)) images[0] = legacy;
-    const index = images.length;
-    return { role: role.key, roleLabel: role.label, index: index, name: names[index] || '', image: '' };
+    const list = ensureSignersIn(meta())[role.key] || [];
+    const pending = list.find(function (entry) { return !entry.image; });
+    if (pending) return { id: pending.id, role: role.key, roleLabel: role.label, index: signatureSlots(role).length, name: pending.name || '', image: '' };
+    return { id: newSignerId(), role: role.key, roleLabel: role.label, index: signatureSlots(role).length, name: '', image: '' };
+  }
+  function applySignerImage(roleKey, signerId, dataUrl) {
+    const m = meta();
+    const signers = ensureSignersIn(m);
+    const list = signers[roleKey] || (signers[roleKey] = []);
+    let entry = list.find(function (item) { return item.id === signerId; });
+    if (!entry) {
+      entry = { id: signerId || newSignerId(), name: '', image: '' };
+      list.push(entry);
+    }
+    entry.image = dataUrl;
+    syncLegacySignatures();
+  }
+  function clearSignerImage(roleKey, signerId) {
+    const m = meta();
+    const signers = ensureSignersIn(m);
+    const list = signers[roleKey] || [];
+    const index = list.findIndex(function (item) { return item.id === signerId; });
+    if (index < 0) return;
+    if (list[index].name) list[index].image = '';
+    else list.splice(index, 1);
+    if (!list.length) delete signers[roleKey];
+    syncLegacySignatures();
   }
   function signatureGroups() {
     return ROLES.map(function (role) {
@@ -292,17 +372,8 @@
   }
   function ensureShape(rec) {
     rec.meta = rec.meta || {};
-    if (!rec.meta.signatures || typeof rec.meta.signatures !== 'object') rec.meta.signatures = {};
-    if (!rec.meta.signature_images || typeof rec.meta.signature_images !== 'object') rec.meta.signature_images = {};
-    ROLES.forEach(function (r) {
-      const legacy = rec.meta.signatures[r.key];
-      let images = signatureImageList(rec.meta.signature_images[r.key]);
-      if (!images.some(Boolean) && isDataImage(legacy)) images = [legacy];
-      rec.meta.signatures[r.key] = isDataImage(legacy) ? '' : (typeof legacy === 'string' ? legacy : '');
-      if (images.some(Boolean)) rec.meta.signature_images[r.key] = images;
-      else delete rec.meta.signature_images[r.key];
-    });
-    if (!Object.keys(rec.meta.signature_images).length) delete rec.meta.signature_images;
+    // 规范签字人记录（task 下发时已带 meta.signers 与 meta.signature_manifest；旧缓存现场迁移）。
+    ensureSignersIn(rec.meta);
     rec.checklist_items = Array.isArray(rec.checklist_items) ? rec.checklist_items : [];
     rec.nc_records = Array.isArray(rec.nc_records) ? rec.nc_records : [];
     rec.prev_unclosed_ncs = Array.isArray(rec.prev_unclosed_ncs) ? rec.prev_unclosed_ncs : [];
@@ -467,11 +538,13 @@
       chips = '<input class="m-input m-score-input" type="number" min="0" max="' + item.max_score + '" value="' + item.score + '" data-action="score-input" aria-label="检查项 ' + item.item_no + ' 大项分值，满分 ' + item.max_score + '">';
     }
     const summary = item.record_summary || '';
+    const groupText = [item.section, item.category].filter(Boolean).join(' · ');
+    const groupHtml = groupText ? '<span class="m-item-group">' + esc(groupText) + ' · </span>' : '';
     return ''
       + '<article class="m-item is-' + st + (open ? ' open' : '') + '" data-item="' + item.item_no + '">'
       + '  <div class="m-item-head" role="button" tabindex="0" data-action="toggle-item" aria-expanded="' + (open ? 'true' : 'false') + '" aria-label="检查项 ' + item.item_no + '，' + label + '，得分 ' + item.score + ' / ' + item.max_score + '，' + (open ? '点击收起' : '点击展开') + '">'
       + '    <div class="m-item-no" aria-hidden="true">' + pad2(item.item_no) + '</div>'
-      + '    <div class="m-item-title"><div><h3>检查项 ' + item.item_no + '</h3><span class="m-status-tag is-' + st + '">' + label + '</span></div><p>' + item.sub_items.length + ' 个核查子问题</p></div>'
+      + '    <div class="m-item-title"><div><h3>检查项 ' + item.item_no + '</h3><span class="m-status-tag is-' + st + '">' + label + '</span></div><p>' + groupHtml + item.sub_items.length + ' 个核查子问题</p></div>'
       + '    <div class="m-item-score" aria-hidden="true"><span>得分</span><b>' + item.score + '</b><small>/ ' + item.max_score + '</small></div>'
       + '    <span class="m-chev' + (open ? ' open' : '') + '" aria-hidden="true">⌄</span>'
       + '  </div>'
@@ -568,10 +641,10 @@
         const displayName = entry.name || '第 ' + (entry.index + 1) + ' 位';
         return ''
           + '<div class="m-sign-entry">'
-          + '  <button type="button" class="m-sign-preview" data-slot-role="' + entry.role + '" data-slot-index="' + entry.index + '" data-slot-name="' + esc(entry.name) + '" aria-label="重签 ' + esc(displayName) + '">'
+          + '  <button type="button" class="m-sign-preview" data-slot-role="' + entry.role + '" data-slot-id="' + esc(entry.id) + '" data-slot-index="' + entry.index + '" data-slot-name="' + esc(entry.name) + '" aria-label="重签 ' + esc(displayName) + '">'
           + '    <img src="' + entry.image + '" alt="' + esc(displayName) + '的签名"><span>' + esc(displayName) + '</span>'
           + '  </button>'
-          + '  <button type="button" class="m-sign-remove" data-clear-role="' + entry.role + '" data-clear-index="' + entry.index + '" data-name="' + esc(entry.name) + '" aria-label="移除 ' + esc(displayName) + ' 的签名">' + icon('x', 11) + '</button>'
+          + '  <button type="button" class="m-sign-remove" data-clear-role="' + entry.role + '" data-clear-id="' + esc(entry.id) + '" data-name="' + esc(entry.name) + '" aria-label="移除 ' + esc(displayName) + ' 的签名">' + icon('x', 11) + '</button>'
           + '</div>';
       }).join('');
       const addLabel = group.entries.length ? '继续签字' : '点击签字';
@@ -1125,19 +1198,20 @@
   const sigCanvas = $('sigCanvas');
   const sigApplyBtn = $('sigApply');
   let sigRole = '';
-  let sigIndex = 0;
+  let sigId = '';
   let sigCtx = null;
   let sigDrawing = false;
   let sigHasStroke = false;
   let sigLast = null;
   let sigInitial = '';
 
-  function openSig(role, index, name) {
+  function openSig(role, signerId, name) {
     const r = ROLES.find(function (x) { return x.key === role; });
     if (!r) return;
     sigRole = role;
-    sigIndex = Number(index) || 0;
-    const existing = currentSignatureImages(role)[sigIndex] || '';
+    sigId = signerId || '';
+    const entry = (ensureSignersIn(meta())[role] || []).find(function (item) { return item.id === sigId; });
+    const existing = entry ? entry.image : '';
     sigInitial = isDataImage(existing) ? existing : '';
     $('sigTitle').textContent = (name ? r.label + ' · ' + name : r.label) + ' · 手写签名';
     sigOverlay.hidden = false;
@@ -1265,10 +1339,7 @@
     // 没有重新落笔时保留原签名图（不重新编码），回传合并时才能识别出“未重签”而不覆盖 PC 新签名
     const dataUrl = sigHasStroke ? trimmedSignatureDataUrl() : sigInitial;
     const r = ROLES.find(function (x) { return x.key === sigRole; });
-    const images = currentSignatureImages(sigRole);
-    images[sigIndex] = dataUrl;
-    if (!meta().signature_images) meta().signature_images = {};
-    meta().signature_images[sigRole] = images;
+    applySignerImage(sigRole, sigId, dataUrl);
     closeSig();
     touchAndSave(true);
     renderSigns();
@@ -1281,16 +1352,11 @@
       e.stopPropagation();
       const role = clearBtn.getAttribute('data-clear-role');
       const r = ROLES.find(function (x) { return x.key === role; });
-      const index = Number(clearBtn.getAttribute('data-clear-index')) || 0;
+      const signerId = clearBtn.getAttribute('data-clear-id') || '';
       const name = clearBtn.getAttribute('data-name') || '';
       const label = name ? (r ? r.label + ' · ' : '') + name : (r ? r.label : '');
       if (!window.confirm('确定清除“' + label + '”的签名吗？')) return;
-      const images = currentSignatureImages(role);
-      images[index] = '';
-      while (images.length && !images[images.length - 1]) images.pop();
-      if (!meta().signature_images) meta().signature_images = {};
-      if (images.length) meta().signature_images[role] = images;
-      else delete meta().signature_images[role];
+      clearSignerImage(role, signerId);
       touchAndSave(true);
       renderSigns();
       toast('已清除签名', 'info', 1800);
@@ -1298,7 +1364,7 @@
     }
     const preview = e.target.closest('.m-sign-preview');
     if (preview) {
-      openSig(preview.getAttribute('data-slot-role'), preview.getAttribute('data-slot-index'), preview.getAttribute('data-slot-name'));
+      openSig(preview.getAttribute('data-slot-role'), preview.getAttribute('data-slot-id'), preview.getAttribute('data-slot-name'));
       return;
     }
     const add = e.target.closest('[data-add-role]');
@@ -1306,7 +1372,7 @@
       const role = add.getAttribute('data-add-role');
       const r = ROLES.find(function (x) { return x.key === role; });
       const next = nextSignature(r);
-      openSig(next.role, next.index, next.name);
+      openSig(next.role, next.id, next.name);
     }
   });
 
@@ -1326,8 +1392,22 @@
     const out = clone(state.record);
     out.meta = out.meta || {};
     out.meta.updated_at = new Date().toISOString();
-    out.meta.signatures = Object.assign({}, out.meta.signatures || {});
-    if (out.meta.signature_images) out.meta.signature_images = Object.assign({}, out.meta.signature_images);
+    // 规范数据是 meta.signers（含稳定 id，随任务下发并在本地维护）；同时刷新旧字段镜像，
+    // 兼容不带 meta.signature_manifest 的旧任务/旧协议回传。
+    ensureSignersIn(out.meta);
+    const outSigners = Object.assign({}, out.meta.signers);
+    out.meta.signatures = {};
+    out.meta.signature_images = {};
+    Object.keys(outSigners).forEach(function (roleKey) {
+      const entries = Array.isArray(outSigners[roleKey]) ? outSigners[roleKey] : [];
+      out.meta.signatures[roleKey] = entries.filter(function (e) { return !!e.name; }).map(function (e) { return e.name; }).join('、');
+      let lastSigned = -1;
+      entries.forEach(function (entry, index) { if (entry.image) lastSigned = index; });
+      if (lastSigned >= 0) {
+        const images = entries.slice(0, lastSigned + 1).map(function (entry) { return entry.image || ''; });
+        out.meta.signature_images[roleKey] = images.length === 1 ? images[0] : images;
+      }
+    });
     (out.nc_records || []).forEach(function (nc) {
       nc.photos_before = (nc.photos_before || []).map(cleanPhotoForExport);
       if (nc.rectification && Array.isArray(nc.rectification.photos_after)) nc.rectification.photos_after = nc.rectification.photos_after.map(cleanPhotoForExport);
@@ -1401,7 +1481,7 @@
     }
   }
 
-  /* ---------------------------------------------------------------------- 完成 / 导出弹层与顶部导出 */
+  /* ---------------------------------------------------------------------- 完成 / 导出弹层（唯一导出入口，顶部不再重复放导出按钮） */
   const finishOverlay = $('finishOverlay');
   function openFinish() {
     updateStats();
@@ -1416,7 +1496,6 @@
   $('finishBack').addEventListener('click', closeFinish);
   $('btnExportReturn').addEventListener('click', downloadReturn);
   $('btnShareReturn').addEventListener('click', shareReturn);
-  $('btnTopExport').addEventListener('click', downloadReturn);
   $('tipClose').addEventListener('click', function () { $('offlineTip').hidden = true; });
 
   document.addEventListener('keydown', function (e) {
@@ -1451,7 +1530,6 @@
   $('finTitle').textContent = documentTitle();
   const subCount = items().reduce(function (sum, it) { return sum + it.sub_items.length; }, 0);
   $('listSub').textContent = items().length + ' 项 · ' + subCount + ' 个核查点';
-  $('icoTopExport').innerHTML = icon('download', 15);
   $('icoTip').innerHTML = icon('info', 14);
   $('icoTipClose').innerHTML = icon('x', 12);
   $('icoCal').innerHTML = icon('calendar', 12);

@@ -13,8 +13,8 @@ from docx.oxml.ns import qn
 
 from services.errors import ParseError
 from services.parsers.common import (
-    default_max_score_from_header,
-    find_header,
+    find_layout,
+    renumber_items_if_needed,
     rows_to_items,
 )
 
@@ -83,14 +83,20 @@ def parse_word(data: bytes) -> tuple[list[dict], list[str], int]:
             continue
         if not grids:
             continue
-        header = find_header(grids, scan_rows=min(10, len(grids)))
-        if header is None:
+        layout = find_layout(grids, scan_rows=min(12, len(grids)))
+        if layout is None:
             continue
         found_header = True
-        header_idx, mapping = header
-        default_max = default_max_score_from_header(grids[header_idx], mapping)
+        header_idx = layout["header_idx"]
+        mapping = layout["mapping"]
+        default_max = layout["default_max_score"]
         items, item_warnings = rows_to_items(
-            grids[header_idx + 1 :], mapping, default_max_score=default_max, unwrap_pdf=False
+            grids[header_idx + 1 :],
+            mapping,
+            default_max_score=default_max,
+            unwrap_pdf=False,
+            initial_section=layout["initial_section"],
+            initial_category=layout["initial_category"],
         )
         if items:
             all_items.extend(items)
@@ -100,7 +106,9 @@ def parse_word(data: bytes) -> tuple[list[dict], list[str], int]:
                 warnings.append(text)
 
     if not found_header:
-        raise ParseError("未在 Word 文档中找到包含“检查项目”“序号/分值”等表头的表格。")
+        raise ParseError("未在 Word 文档中找到可识别的检查表表格（需包含“检查项目/检查内容”等题目列，或“评分/得分/分值”等评分列）。")
     if not all_items:
         raise ParseError("Word 表格中没有解析到有效检查项，请检查“检查项目”列是否有文字。")
+    if renumber_items_if_needed(all_items):
+        warnings.append(f"多个表格的检查项序号存在重复，已统一重排为 1..{len(all_items)}。")
     return all_items, warnings, default_max

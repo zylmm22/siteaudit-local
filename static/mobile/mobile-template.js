@@ -125,7 +125,7 @@
                 <div class="m-item-no" aria-hidden="true">{{ String(item.item_no).padStart(2, '0') }}</div>
                 <div class="m-item-title">
                   <div><h3>检查项 {{ item.item_no }}</h3><span class="m-status-tag" :class="'is-' + itemStatus(item)">{{ itemStatusLabel(item) }}</span></div>
-                  <p>{{ item.sub_items.length }} 个核查子问题</p>
+                  <p><span class="m-item-group" v-if="item.section || item.category">{{ item.section ? item.section + ' · ' : '' }}{{ item.category }} · </span>{{ item.sub_items.length }} 个核查子问题</p>
                 </div>
                 <div class="m-item-score" aria-hidden="true"><span>得分</span><b>{{ item.score }}</b><small>/ {{ item.max_score }}</small></div>
                 <span class="m-chev" :class="{ open: !isCollapsed(item) }" aria-hidden="true">⌄</span>
@@ -204,7 +204,7 @@
               <div class="m-sign-slot" v-for="group in signGroups" :key="group.role" :class="{ signed: group.entries.length > 0 }">
                 <div class="m-sign-role-head"><strong>{{ group.roleLabel }}</strong><span>{{ group.entries.length ? group.entries.length + ' 人已签' : '待签' }}</span></div>
                 <div class="m-sign-strip" :class="{ empty: !group.entries.length }">
-                  <div class="m-sign-entry" v-for="entry in group.entries" :key="group.role + '-' + entry.index">
+                  <div class="m-sign-entry" v-for="entry in group.entries" :key="entry.id">
                     <button type="button" class="m-sign-preview" :aria-label="'重签 ' + (entry.name || group.roleLabel + '第 ' + (entry.index + 1) + ' 位')" @click="openSig(entry)">
                       <img :src="entry.image" :alt="(entry.name || group.roleLabel) + '的签名'">
                       <span>{{ entry.name || '第 ' + (entry.index + 1) + ' 位' }}</span>

@@ -23,9 +23,11 @@ def test_word_template_exists_and_has_placeholders():
     for marker in (
         "{{ title }}",
         "{%tr for item in items %}",
-        "{%tr for row in signature_rows %}",
-        "{{ row[0].caption }}",
         "{%tr endfor %}",
+        "检查组组长签字：",
+        "检查组副组长签字：",
+        "检查组成员签字：",
+        "被检查人签字：",
         "附件：不符合项（NC）及整改闭环追踪表",
     ):
         assert marker in xml, marker
@@ -49,12 +51,16 @@ def test_render_docx_with_photos_signature_and_appendix(sample_template, tmp_pat
     assert "NC-2026-001-01" in xml and "NC-2026-001-02" in xml
 
     doc = Document(str(out))
-    assert len(doc.tables) == 4
-    sig_table = doc.tables[0]
-    assert len(sig_table.rows) == 2
-    assert "检查组组长 · 李组长" in sig_table.cell(0, 0).text
-    assert sig_table.cell(0, 0)._tc.xpath(".//w:drawing")
-    main = doc.tables[1]
+    # 签字区沿用原始检查表版式：段落而不是单独的大表格；表序仍为主表、NC 附件表、上期复查表
+    assert len(doc.tables) == 3
+    leader_para = next(p for p in doc.paragraphs if p.text.startswith("检查组组长签字："))
+    assert "检查组副组长签字：" in leader_para.text
+    assert leader_para._p.xpath(".//w:drawing")  # 组长手写签名内嵌在标签后
+    members_para = next(p for p in doc.paragraphs if p.text.startswith("检查组成员签字："))
+    auditee_para = next(p for p in doc.paragraphs if p.text.startswith("被检查人签字："))
+    assert members_para.text == "检查组成员签字："  # 组员未录姓名
+    assert auditee_para.text == "被检查人签字： 张工"  # 被检查人仅录姓名：文字兜底
+    main = doc.tables[0]
     assert len(main.rows) == len(sample_template["items"]) + 2  # 表头 + 检查项 + 检查得分
     assert [c.text for c in main.rows[0].cells][:2] == ["序号", "分值\n（0-5）"]
     first_row = main.rows[1]
@@ -66,14 +72,14 @@ def test_render_docx_with_photos_signature_and_appendix(sample_template, tmp_pat
     assert first_row.cells[5].text == "张工"
     assert "满分 100 分" in main.rows[-1].cells[3].text
     # 附件追踪表包含 NC 事实、照片/整改/评审文字
-    nc_table = doc.tables[2]
+    nc_table = doc.tables[1]
     nc_text = "\n".join(c.text for row in nc_table.rows for c in row.cells)
     assert "作业指导书为 A 版" in nc_text
     assert "收回旧版文件" in nc_text
     assert "接受关闭" in nc_text
     assert "待整改 / 待评审" in nc_text
     # 上期复查表：无遗留时给出空态
-    prev_table = doc.tables[3]
+    prev_table = doc.tables[2]
     assert "本期无上期遗留未关闭项" in "\n".join(c.text for row in prev_table.rows for c in row.cells)
 
 
@@ -100,7 +106,7 @@ def test_render_docx_with_prev_ncs(sample_template, tmp_path):
     out = tmp_path / "prev.docx"
     render_docx(rec, storage, out)
     doc = Document(str(out))
-    prev_text = "\n".join(c.text for row in doc.tables[3].rows for c in row.cells)
+    prev_text = "\n".join(c.text for row in doc.tables[2].rows for c in row.cells)
     assert "NC-2025-012-01" in prev_text
     assert "量具超期未校准" in prev_text
     assert "仍未关闭" in prev_text
@@ -111,18 +117,20 @@ def test_render_docx_with_prev_ncs(sample_template, tmp_path):
 def test_word_and_pdf_signature_table_scales_with_signer_count(sample_template, tmp_path, signature_data_url):
     storage = Storage(tmp_path / "data_multi_sig")
     rec = build_sample_record(sample_template, storage, signature=signature_data_url)
-    rec["meta"]["signatures"].update(
-        {
-            "leader": "李组长、王组长",
-            "deputy": "",
-            "members": "丁一、丁二、丁三",
-            "auditee": "张工、赵工",
-        }
-    )
-    rec["meta"]["signature_images"] = {
-        "leader": [signature_data_url, signature_data_url],
-        "members": ["", signature_data_url, ""],
-        "auditee": [signature_data_url, ""],
+    rec["meta"]["signers"] = {
+        "leader": [
+            {"id": "sg-l1", "name": "李组长", "image": signature_data_url},
+            {"id": "sg-l2", "name": "王组长", "image": signature_data_url},
+        ],
+        "members": [
+            {"id": "sg-m1", "name": "丁一", "image": ""},
+            {"id": "sg-m2", "name": "丁二", "image": signature_data_url},
+            {"id": "sg-m3", "name": "丁三", "image": ""},
+        ],
+        "auditee": [
+            {"id": "sg-a1", "name": "张工", "image": signature_data_url},
+            {"id": "sg-a2", "name": "赵工", "image": ""},
+        ],
     }
     rec = normalize_record(rec, today="2026-03-31")
     storage.save_record(rec)
@@ -130,22 +138,34 @@ def test_word_and_pdf_signature_table_scales_with_signer_count(sample_template, 
     out = tmp_path / "multi.docx"
     render_docx(rec, storage, out)
     doc = Document(str(out))
-    # 只按实际已签图片排表：组长 2 + 副组长空白 1 + 组员 1 + 被检查人 1 = 5 格，共 3 行。
-    assert len(doc.tables[0].rows) == 3
-    sig_text = "\n".join(cell.text for row in doc.tables[0].rows for cell in row.cells)
-    for name in ("李组长", "王组长", "丁二", "张工"):
-        assert name in sig_text
-    for unsigned in ("丁一", "丁三", "赵工"):
-        assert unsigned not in sig_text
-    assert len(doc.tables[0]._element.xpath(".//w:drawing")) >= 3
+    # 沿用原始检查表版式：不新增签字表格，标签仍各出现一次
+    assert len(doc.tables) == 3
+    sig_paras = [p for p in doc.paragraphs if "签字：" in p.text]
+    sig_text = "\n".join(p.text for p in sig_paras)
+    assert sig_text.count("检查组组长签字：") == 1 and sig_text.count("检查组副组长签字：") == 1
+    assert sig_text.count("检查组成员签字：") == 1 and sig_text.count("被检查人签字：") == 1
+    leader_para = next(p for p in sig_paras if p.text.startswith("检查组组长签字："))
+    members_para = next(p for p in sig_paras if p.text.startswith("检查组成员签字："))
+    auditee_para = next(p for p in sig_paras if p.text.startswith("被检查人签字："))
+    # 组长 2 位都有手写图：同一标签后内嵌 2 张图；副组长为空只留标签
+    assert len(leader_para._p.xpath(".//w:drawing")) == 2
+    # 组员：丁二有手写图，丁一/丁三为待签文字兜底，姓名只写一次
+    assert len(members_para._p.xpath(".//w:drawing")) == 1
+    assert members_para.text.startswith("检查组成员签字：") and "丁一" in members_para.text and "丁三" in members_para.text
+    assert members_para.text.count("丁一") == 1 and members_para.text.count("丁三") == 1
+    # 被检查人：张工有手写图，赵工为待签文字兜底
+    assert len(auditee_para._p.xpath(".//w:drawing")) == 1
+    assert auditee_para.text.startswith("被检查人签字：") and auditee_para.text.strip().endswith("赵工")
+    assert auditee_para.text.count("赵工") == 1
+    assert "李组长" not in sig_text and "王组长" not in sig_text and "丁二" not in sig_text and "张工" not in sig_text
 
     pdf = tmp_path / "multi.pdf"
     render_pdf_fallback(rec, storage, pdf)
     text = "\n".join((page.extract_text() or "") for page in PdfReader(str(pdf)).pages)
-    for name in ("李组长", "王组长", "丁二", "张工"):
-        assert name in text
-    for unsigned in ("丁一", "丁三", "赵工"):
-        assert unsigned not in text
+    assert text.count("检查组组长签字：") == 1 and text.count("检查组副组长签字：") == 1
+    assert text.count("检查组成员签字：") == 1 and text.count("被检查人签字：") == 1
+    for name in ("丁一", "丁三", "赵工"):
+        assert text.count(name) == 1, name
 
 
 def test_pdf_fallback_renders_full_document(sample_template, tmp_path, sample_photo_bytes, signature_data_url):

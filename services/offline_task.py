@@ -21,9 +21,9 @@ import copy
 from pathlib import Path
 
 from config import BASE_DIR
-from services.domain import DATA_IMAGE_PREFIX, now_iso, signature_image_list
+from services.domain import DATA_IMAGE_PREFIX, canonical_signers, now_iso, signature_image_list
 from services.errors import ExportError
-from services.mobile_sync import signature_baseline
+from services.mobile_sync import signature_baseline, signature_manifest
 from services.rectify_export import compress_photo_data_url, json_for_inline_script
 from services.storage import Storage
 
@@ -85,8 +85,12 @@ def build_offline_task(record: dict, storage: Storage) -> dict:
         meta["signature_images"] = sig_imgs
     else:
         meta.pop("signature_images", None)
-    # 记录下发时各角色签名图片的指纹：回传合并时据此判断检查员是否真的重写了签名
+    # 规范签字人记录（含稳定 id 与待签姓名）是离线页面编辑与回传合并的事实来源。
+    meta["signers"] = canonical_signers(meta)
+    # 记录下发时各角色签名图片的指纹：旧客户端/旧协议合并时据此判断检查员是否真的重写了签名
     meta["signature_baseline"] = signature_baseline(rec)
+    # 新协议：按签字人 id 记录基线指纹与姓名，回传时做三方合并
+    meta["signature_manifest"] = signature_manifest(rec)
 
     # 离线页面只读展示“整改前现场照片”和“上期复查照片”；其他照片（整改后 / 检查项照片）保持原引用不动
     for nc in rec.get("nc_records") or []:

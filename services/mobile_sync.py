@@ -23,6 +23,7 @@ from config import MAX_MOBILE_UPLOAD
 from services.domain import (
     DATA_IMAGE_PREFIX,
     SIGNATURE_ROLES,
+    canonical_signers,
     copy_photo_ai_meta,
     normalize_record,
     signature_image_list,
@@ -210,11 +211,119 @@ def signature_baseline(record: dict) -> dict[str, str | list[str]]:
     return out
 
 
-def with_signature_baseline(record: dict) -> dict:
-    """返回附带 meta.signature_baseline 的副本（仅用于下发手机端，不写入磁盘记录）。"""
-    out = copy.deepcopy(record)
-    out.setdefault("meta", {})["signature_baseline"] = signature_baseline(record)
+def signature_manifest(record: dict) -> dict[str, list[dict[str, str]]]:
+    """按稳定签字人 id 记录下发时每个签字位的内容指纹与姓名，供新客户端回传时做三方合并。"""
+    meta = record.get("meta") or {}
+    signers = canonical_signers(meta)
+    out: dict[str, list[dict[str, str]]] = {}
+    for role in _ROLES:
+        entries = []
+        for entry in signers.get(role, []):
+            image = entry.get("image") or ""
+            entries.append(
+                {
+                    "id": entry["id"],
+                    "name": entry.get("name") or "",
+                    "fp": _sig_fingerprint(image) if image.startswith(DATA_IMAGE_PREFIX) else "",
+                }
+            )
+        out[role] = entries
     return out
+
+
+def with_signature_baseline(record: dict) -> dict:
+    """返回附带签名基线与签字人清单的副本（仅用于下发手机端，不写入磁盘记录）。"""
+    out = copy.deepcopy(record)
+    meta = out.setdefault("meta", {})
+    meta["signers"] = canonical_signers(meta)
+    meta["signature_baseline"] = signature_baseline(out)
+    meta["signature_manifest"] = signature_manifest(out)
+    return out
+
+
+def _signer_fp(entry: dict) -> str:
+    image = entry.get("image") or ""
+    return _sig_fingerprint(image) if image.startswith(DATA_IMAGE_PREFIX) else ""
+
+
+def _merge_signers_by_id(meta: dict, m_meta: dict, manifest: dict) -> None:
+    """新协议：以下发清单为共同祖先，按签字人 id 合并图片与姓名。
+
+    - 手机端未改动的位（指纹等于基线）永远保留 PC 当前值，PC 改签/改名不会被旧包盖回；
+    - PC 在发出后已改过的位，手机端的陈旧修改/清除也不会覆盖 PC（避免离线旧包删掉新签名）；
+    - 未改动的 PC 位接受手机的新签名、重签、清除与改名；
+    - 手机新加的签字人 id 不在基线中，只追加自己新增的条目，不再与 PC 新增条目撞下标；
+    - 手机显式删除的已有签字人，只有 PC 未改过该位时才生效。
+    """
+    existing_entries = canonical_signers(meta)
+    incoming_entries = canonical_signers(m_meta)
+    merged: dict[str, list[dict[str, str]]] = {}
+    for role in _ROLES:
+        ex_list = existing_entries.get(role) or []
+        in_list = incoming_entries.get(role) or []
+        base_by_id: dict[str, dict[str, str]] = {}
+        raw_manifest = manifest.get(role) if isinstance(manifest, dict) else None
+        if isinstance(raw_manifest, list):
+            for item in raw_manifest:
+                if isinstance(item, dict) and str(item.get("id") or ""):
+                    base_by_id[str(item["id"])] = {
+                        "fp": str(item.get("fp") or ""),
+                        "name": str(item.get("name") or ""),
+                    }
+        incoming_by_id = {entry["id"]: entry for entry in in_list}
+        existing_ids = {entry["id"] for entry in ex_list}
+        result: list[dict[str, str]] = []
+        consumed: set[str] = set()
+        for ex in ex_list:
+            signer_id = ex["id"]
+            ex_fp = _signer_fp(ex)
+            base = base_by_id.get(signer_id)
+            inc = incoming_by_id.get(signer_id)
+            if inc is not None:
+                consumed.add(signer_id)
+                inc_fp = _signer_fp(inc)
+                updated = dict(ex)
+                if base is None:
+                    # 清单里没有这个 id：按“PC 当前值优先，只补空位”处理，避免误覆盖 PC 新签。
+                    if not ex_fp and inc_fp:
+                        updated["image"] = inc.get("image") or ""
+                    if not updated.get("name") and inc.get("name"):
+                        updated["name"] = inc["name"]
+                else:
+                    base_fp = base["fp"]
+                    if inc.get("name") != base["name"] and ex.get("name") == base["name"]:
+                        updated["name"] = inc.get("name") or ""
+                    if inc_fp == base_fp or inc_fp == ex_fp:
+                        pass  # 手机未改图片，或两端改成了同一张
+                    elif ex_fp != base_fp:
+                        pass  # PC 在任务发出后已改过该签字位：保留 PC 的新值
+                    else:
+                        updated["image"] = inc.get("image") or ""  # 应用手机的重签或清除
+                if updated.get("name") or updated.get("image"):
+                    result.append(updated)
+            else:
+                if base is None or ex_fp != base["fp"]:
+                    result.append(ex)  # PC 新建的签字位，或 PC 改过而手机旧包未包含：保留
+                # 否则：该签字位在基线中存在且 PC 未改，手机端已删除 → 不保留
+        for inc in in_list:
+            signer_id = inc["id"]
+            if signer_id in consumed or signer_id in existing_ids:
+                continue
+            base = base_by_id.get(signer_id)
+            inc_fp = _signer_fp(inc)
+            if base is not None:
+                # 基线里有但 PC 已删除：手机没改就别复活旧签名；手机主动新签/改名才恢复
+                if inc_fp == base["fp"]:
+                    continue
+                if inc.get("name") or inc.get("image"):
+                    result.append(dict(inc))
+            elif inc.get("name") or inc.get("image"):
+                result.append(dict(inc))  # 手机现场新增的签字人
+        if result:
+            merged[role] = result
+    meta["signers"] = merged
+    meta.pop("signature_images", None)
+    meta.pop("signatures", None)
 
 
 def _collect_existing_photos(record: dict) -> list[dict]:
@@ -240,6 +349,8 @@ def _merge_into_existing(
     record_id: str,
     lookup: Callable[[str], bytes | None],
     baseline: dict | None = None,
+    manifest: dict | None = None,
+    sig_images_field_present: bool = False,
 ) -> dict:
     """以 PC 当前记录为基底，只合并手机端拥有且可编辑的字段。
 
@@ -347,6 +458,12 @@ def _merge_into_existing(
     # normalize_record 会把手机提交的图片 data URL 从 meta.signatures 迁到 meta.signature_images，两处都要检查。
     meta = merged.setdefault("meta", {})
     m_meta = work.get("meta") or {}
+    if isinstance(manifest, dict):
+        # 新协议：回传包带 meta.signers + 下发时的 meta.signature_manifest，按签字人 id 合并。
+        _merge_signers_by_id(meta, m_meta, manifest)
+        return merged
+    # 旧协议（无签字人清单）：仅按旧字段镜像合并，最终由 normalize_record 重新生成规范记录。
+    meta.pop("signers", None)
     m_sigs = m_meta.get("signatures") or {}
     m_sig_imgs = m_meta.get("signature_images") if isinstance(m_meta.get("signature_images"), dict) else {}
     cur_sigs = meta.setdefault("signatures", {})
@@ -386,6 +503,13 @@ def _merge_into_existing(
                 cur_imgs[role] = merged_images[0] if len(merged_images) == 1 else merged_images
             else:
                 cur_imgs.pop(role, None)
+        elif role in base_map and sig_images_field_present:
+            # 会写 signature_images 的客户端清空某角色最后一位签字人时会删掉该角色的键。
+            # 只有下发基线里该角色本来就有图片时才把“缺键”当作清除，避免误伤旧缓存页面或 PC 后补的签名。
+            raw_base = base_map.get(role)
+            previous = [raw_base] if isinstance(raw_base, str) else signature_image_list(raw_base)
+            if any(previous):
+                cur_imgs.pop(role, None)
         elif any(incoming):
             if cur_imgs.get(role) or cur_sigs.get(role):
                 continue  # 旧客户端无基线：不覆盖 PC 已有签名
@@ -409,12 +533,20 @@ def _save_record_with_photos(raw: dict, storage: Storage, lookup: Callable[[str]
         raise ValidationError("手机回传数据缺少 meta 基本信息，无法导入。")
     record_id = validate_id(str(raw.get("meta", {}).get("record_id") or "").strip(), "记录编号")
 
-    # 下发时附带的签名基线指纹：normalize_record 会丢弃未知 meta 字段，须先从原始上传数据取出
-    raw_baseline = raw["meta"].get("signature_baseline")
+    # 下发时附带的签名基线与签字人清单：normalize_record 会丢弃未知 meta 字段，须先从原始上传数据取出
+    raw_meta_in = raw["meta"]
+    raw_baseline = raw_meta_in.get("signature_baseline")
     baseline = raw_baseline if isinstance(raw_baseline, dict) else None
+    # 新协议必须同时带回规范签字人记录（meta.signers）与本机下发的清单；只有旧字段的回包走旧协议兼容路径。
+    raw_manifest = raw_meta_in.get("signature_manifest")
+    manifest = raw_manifest if isinstance(raw_manifest, dict) and isinstance(raw_meta_in.get("signers"), dict) else None
+    legacy_field_present = isinstance(raw_meta_in.get("signature_images"), dict)
 
     # 先做结构校验与规范化（不写图片），避免无效记录落垃圾文件
     work_raw = copy.deepcopy(raw)
+    if manifest is None:
+        # 旧协议回包可能附带已过时的 signers（例如客户端只改了旧字段）：按旧字段和旧基线合并。
+        work_raw["meta"].pop("signers", None)
     work = normalize_record(work_raw)
     # 规范化丢弃了 photo.data（避免落盘 JSON 内嵌大字符串），为待落盘副本找回内嵌字节
     src_items = {it.get("item_no"): it for it in (work_raw.get("checklist_items") or []) if isinstance(it, dict)}
@@ -460,7 +592,16 @@ def _save_record_with_photos(raw: dict, storage: Storage, lookup: Callable[[str]
                     _materialize_photo_list(onsite.get("photos"), storage, record_id, lookup)
             merged = work
         else:
-            merged = _merge_into_existing(existing, work, storage, record_id, lookup, baseline)
+            merged = _merge_into_existing(
+                existing,
+                work,
+                storage,
+                record_id,
+                lookup,
+                baseline,
+                manifest=manifest,
+                sig_images_field_present=legacy_field_present,
+            )
 
         record = normalize_record(merged)
         saved = storage.save_record(record)

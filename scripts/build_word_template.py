@@ -290,28 +290,15 @@ def build_template(out_path: Path = OUT_PATH) -> Path:
     _add_para(doc, "检查时间：　　{{ check_date_cn }}", size=12, after=7)
     _add_para(doc, "记录编号：　　{{ record_id }}", size=12, after=7)
 
-    # 签字表固定两列，行数由实际签字位数量动态决定。
-    sig_table = doc.add_table(rows=3, cols=2)
-    sig_table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    sig_table.autofit = False
-    _set_table_borders(sig_table, sz=4, color="B8B8B8")
-    _set_table_fixed_layout(sig_table, 27.1)
-    sig_widths = [13.55, 13.55]
-    for row_idx, row in enumerate(sig_table.rows):
-        if row_idx != 0:
-            _row_cant_split(row)
-            _set_row_height(row, 1.05)
-        for col_idx, cell in enumerate(row.cells):
-            _set_cell_margins(cell, top=100, bottom=100, start=120, end=120)
-            if row_idx == 0:
-                placeholder = "{%tr for row in signature_rows %}" if col_idx == 0 else ""
-            elif row_idx == 2:
-                placeholder = "{%tr endfor %}" if col_idx == 0 else ""
-            else:
-                placeholder = f"{{{{ row[{col_idx}].caption }}}}　{{{{ row[{col_idx}].image }}}}"
-            _write_cell(cell, placeholder, size=10.5, align=WD_ALIGN_PARAGRAPH.CENTER)
-    _set_grid_widths(sig_table, sig_widths)
-    _add_para(doc, "", size=4, after=2)
+    # 签字区保持原始检查表版式：组长/副组长同一行左右分布，成员单独一行，被检查人在表尾右侧。
+    # 多人签字由导出器在各标签后按顺序内嵌签名图（未手写姓名作文字兜底）。
+    p = _add_para(doc, "", size=12, after=7)
+    p.paragraph_format.tab_stops.add_tab_stop(Cm(8.4))
+    r1 = p.add_run("检查组组长签字：")
+    _set_run_font(r1, size=12)
+    r2 = p.add_run("\t检查组副组长签字：")
+    _set_run_font(r2, size=12)
+    _add_para(doc, "检查组成员签字：", size=12, after=6)
 
     _add_para(
         doc,
@@ -393,7 +380,15 @@ def build_template(out_path: Path = OUT_PATH) -> Path:
     _write_cell(value_cell, "{{ total_display }}", size=10.5, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER)
     _set_grid_widths(table, widths)
 
-    _add_para(doc, "", size=4, after=6)
+    sig_para = _add_para(
+        doc,
+        "被检查人签字：",
+        size=11,
+        align=WD_ALIGN_PARAGRAPH.RIGHT,
+        before=14,
+        after=0,
+    )
+    sig_para.paragraph_format.right_indent = Cm(1.2)
 
     # ---------------- 附件页：NC 及整改闭环追踪表（第 4 阶段升级为三列前后对比布局）
     break_para = doc.add_paragraph()

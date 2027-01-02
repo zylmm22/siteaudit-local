@@ -26,7 +26,8 @@ def test_offline_page_script_in_real_browser(sample_template, storage, sample_ph
     rec = build_sample_record(sample_template, storage, sample_photo_bytes, signature_data_url)
     rec["checklist_items"][0]["max_score"] = 20
     rec["checklist_items"][0]["score"] = 15
-    rec["meta"]["signatures"]["leader"] = "李组长、王组长"
+    # 组长已签李组长，王组长是已录姓名但未手写的待签位（规范签字人记录 meta.signers）
+    rec["meta"]["signers"]["leader"].append({"id": "sg-test-wang", "name": "王组长", "image": ""})
     rec = normalize_record(rec)
     storage.save_record(rec)
 

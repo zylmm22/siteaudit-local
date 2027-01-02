@@ -154,7 +154,7 @@ def _img_from_bytes(raw: bytes, max_w_cm: float, max_h_cm: float | None = None) 
         return None
 
 
-def _data_url_image(data_url: str, width_cm: float = 3.0, keepalive: list | None = None) -> RLImage | None:
+def _data_url_png(data_url: str) -> bytes | None:
     if not data_url or not data_url.startswith("data:" + "image/"):
         return None
     try:
@@ -165,13 +165,19 @@ def _data_url_image(data_url: str, width_cm: float = 3.0, keepalive: list | None
             bg.paste(rgba, mask=rgba.split()[-1])
             out = BytesIO()
             bg.save(out, format="PNG")
-            png = out.getvalue()
-        img = _img_from_bytes(png, width_cm, max_h_cm=1.8)
-        if img is not None and keepalive is not None:
-            keepalive.append(BytesIO(png))
-        return img
+            return out.getvalue()
     except Exception:
         return None
+
+
+def _data_url_image(data_url: str, width_cm: float = 3.0, keepalive: list | None = None) -> RLImage | None:
+    png = _data_url_png(data_url)
+    if png is None:
+        return None
+    img = _img_from_bytes(png, width_cm, max_h_cm=1.8)
+    if img is not None and keepalive is not None:
+        keepalive.append(BytesIO(png))
+    return img
 
 
 def _photo_images(photos: list, storage: Storage, max_w_cm: float = 4.1, max_h_cm: float = 3.0) -> list:
@@ -223,33 +229,61 @@ def _signature_inline(label: str, text: str, data_url: str, styles: dict, keepal
     return inner
 
 
-def _signature_block(label: str, text: str, data_url: str, styles: dict, keepalive: list):
-    """单个签名行，返回可直接放入表格的流对象（无图时是段落，有图时是小表）。"""
-    return _signature_inline(label, text, data_url, styles, keepalive)
+def _signature_role_block(
+    label: str,
+    slots: list[dict],
+    styles: dict,
+    keepalive: list,
+    max_width_cm: float = 27.1,
+    para_style: ParagraphStyle | None = None,
+):
+    """一个签字角色的完整签名：标签后按签字人顺序横排签名图，未手写姓名作文字兜底。
 
-
-def _signature_grid(slots: list[dict], styles: dict, keepalive: list) -> Table | None:
-    """把签字位排成双列表格，行数随实际签字人数变化。"""
-    if not slots:
-        return None
-    cells = []
+    保持原始检查表版式（标签 + 并排签名），可用宽度不够时等比缩小签名图。
+    """
+    style = para_style or styles["meta"]
+    cell_style = styles["meta"]  # 单元格内不能用右缩进样式，否则窄标签列会提前折行
+    items: list[tuple[str, object]] = []
     for slot in slots:
-        name = slot.get("name") or ""
-        label = f"{slot.get('role_label') or ''}{' · ' + name if name else ''}签字："
-        cells.append(_signature_block(label, name, slot.get("image") or "", styles, keepalive))
-    rows = [cells[index : index + 2] for index in range(0, len(cells), 2)]
-    for row in rows:
-        if len(row) == 1:
-            row.append("")
-    table = Table(rows, colWidths=[13.55 * cm, 13.55 * cm])
+        png = _data_url_png(slot.get("image") or "")
+        if png is not None:
+            items.append(("img", png))
+        else:
+            name = (slot.get("name") or "").strip()
+            if name:
+                items.append(("text", name))
+    image_count = sum(1 for kind, _ in items if kind == "img")
+    if image_count == 0:
+        return _para(label + "、".join(str(value) for _, value in items), style)
+    font = _register_fonts()["song"]
+    size = cell_style.fontSize
+    label_w = pdfmetrics.stringWidth(label, font, size) + 6
+    gap = 3.0
+    text_w = sum(pdfmetrics.stringWidth(str(value), font, size) + gap for kind, value in items if kind == "text")
+    available = max_width_cm * cm - label_w - text_w - gap * len(items)
+    width_cm = min(2.9, max(0.9, available / image_count / cm))
+    cells: list = [Paragraph(xml_escape(label), cell_style)]
+    widths: list = [label_w]
+    for kind, value in items:
+        if kind == "img":
+            img = _img_from_bytes(value, width_cm, max_h_cm=1.8)
+            if img is None:
+                continue
+            keepalive.append(BytesIO(value))
+            cells.append(img)
+            widths.append(img.drawWidth + gap)
+        else:
+            cells.append(Paragraph(xml_escape(str(value)), cell_style))
+            widths.append(pdfmetrics.stringWidth(str(value), font, size) + gap)
+    table = Table([cells], colWidths=widths, hAlign="LEFT")
     table.setStyle(
         TableStyle(
             [
                 ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
                 ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-                ("TOPPADDING", (0, 0), (-1, -1), 3),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
             ]
         )
     )
@@ -280,15 +314,32 @@ def render_pdf_fallback(record: dict, storage: Storage, output_path: str | Path)
     # ------------------------------------------------------------------ 顶部元数据
     story.append(_para(f"检查时间：　　{ctx['check_date_cn']}", styles["meta"]))
     story.append(_para(f"记录编号：　　{ctx['record_id']}", styles["meta"]))
-    signature_slots = ctx.get("signature_slots") or []
-    top_signatures = _signature_grid(
-        [slot for slot in signature_slots if slot.get("role") != "auditee"],
-        styles,
-        keepalive,
+    by_role: dict[str, list[dict]] = {}
+    for slot in ctx.get("signature_slots") or []:
+        by_role.setdefault(slot.get("role") or "", []).append(slot)
+    sig_row = Table(
+        [
+            [
+                _signature_role_block("检查组组长签字：", by_role.get("leader") or [], styles, keepalive, max_width_cm=8.4),
+                _signature_role_block("检查组副组长签字：", by_role.get("deputy") or [], styles, keepalive, max_width_cm=18.7),
+            ]
+        ],
+        colWidths=[8.4 * cm, 18.7 * cm],
     )
-    if top_signatures is not None:
-        story.append(top_signatures)
-    story.append(Spacer(1, 5))
+    sig_row.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ]
+        )
+    )
+    story.append(sig_row)
+    story.append(_signature_role_block("检查组成员签字：", by_role.get("members") or [], styles, keepalive))
+    story.append(Spacer(1, 4))
     story.append(_para(ctx["title"], styles["title"]))
 
     # ------------------------------------------------------------------ 主表
@@ -357,13 +408,25 @@ def render_pdf_fallback(record: dict, storage: Storage, output_path: str | Path)
     story.append(main_table)
     story.append(Spacer(1, 10))
 
-    auditee_signatures = _signature_grid(
-        [slot for slot in signature_slots if slot.get("role") == "auditee"],
-        styles,
-        keepalive,
-    )
-    if auditee_signatures is not None:
-        story.append(auditee_signatures)
+    aud_style = ParagraphStyle("aud", parent=styles["meta"], alignment=TA_RIGHT, rightIndent=1.0 * cm, spaceAfter=0)
+    auditee = _signature_role_block("被检查人签字：", by_role.get("auditee") or [], styles, keepalive, para_style=aud_style)
+    if isinstance(auditee, Table):
+        auditee.hAlign = "RIGHT"
+        wrapper = Table([[auditee]], colWidths=[27.1 * cm])
+        wrapper.setStyle(
+            TableStyle(
+                [
+                    ("ALIGN", (0, 0), (-1, -1), "RIGHT"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 1.0 * cm),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                ]
+            )
+        )
+        story.append(wrapper)
+    else:
+        story.append(auditee)
 
     # ------------------------------------------------------------------ 附件页
     story.append(PageBreak())

@@ -21,7 +21,6 @@
         showNewModal: false,
         creating: false,
         newForm: { template_id: '', title_prefix: '', document_title: '', check_date: '' },
-        titleTouched: false,
         prevParsing: false,
         prevPreview: null,
         prevError: '',
@@ -81,13 +80,6 @@
           this.$emit('new-modal-consumed');
         }
       },
-      'newForm.template_id'() {
-        this.titleTouched = false;
-        this.refreshSuggestedTitle(true);
-      },
-      'newForm.title_prefix'() {
-        this.refreshSuggestedTitle(false);
-      },
     },
     async mounted() {
       await this.load();
@@ -128,28 +120,16 @@
         }
         const wanted = typeof templateId === 'string' ? templateId : '';
         const exists = wanted && this.templates.some((t) => t.template_id === wanted);
-        this.titleTouched = false;
         this.newForm = {
           template_id: exists ? wanted : this.templates[0].template_id,
           title_prefix: '',
           document_title: '',
           check_date: SA.todayISO(),
         };
-        this.refreshSuggestedTitle(true);
         this.prevPreview = null;
         this.prevError = '';
         this.prevParsing = false;
         this.showNewModal = true;
-      },
-      refreshSuggestedTitle(force) {
-        if (force || !this.titleTouched) this.newForm.document_title = this.suggestedTitle || '';
-      },
-      onDocumentTitleInput() {
-        this.titleTouched = true;
-      },
-      regenerateDocumentTitle() {
-        this.titleTouched = false;
-        this.refreshSuggestedTitle(true);
       },
       closeNew() {
         if (this.creating) return;
@@ -188,12 +168,7 @@
         }
         this.creating = true;
         try {
-          const finalTitle = String(this.newForm.document_title || '').trim() || this.suggestedTitle;
-          if (!finalTitle) {
-            this.$root.toast('请填写受检对象名称或最终报告标题。', 'warn');
-            this.creating = false;
-            return;
-          }
+          const finalTitle = this.suggestedTitle;
           const rec = await SA.API.createRecord({
             template_id: this.newForm.template_id,
             title_prefix: this.newForm.title_prefix || '',
@@ -304,14 +279,17 @@
           <button type="button" class="stat-card stat-draft" :class="{ 'is-active': recordFilter === 'draft' }" :aria-pressed="recordFilter === 'draft' ? 'true' : 'false'" title="点击只看进行中的草稿" @click="setRecordFilter('draft')">
             <span class="stat-icon"><sa-icon name="edit" :size="21"/></span>
             <span class="stat-body"><span class="stat-num">{{ stats.draft }}</span><span class="stat-label">进行中的草稿</span></span>
+            <span class="stat-deco" aria-hidden="true"></span>
           </button>
           <button type="button" class="stat-card stat-done" :class="{ 'is-active': recordFilter === 'done' }" :aria-pressed="recordFilter === 'done' ? 'true' : 'false'" title="点击只看已完成 / 已归档任务" @click="setRecordFilter('done')">
             <span class="stat-icon"><sa-icon name="file-check" :size="21"/></span>
             <span class="stat-body"><span class="stat-num">{{ stats.done }}</span><span class="stat-label">已完成 / 已归档</span></span>
+            <span class="stat-deco" aria-hidden="true"></span>
           </button>
-          <button type="button" class="stat-card stat-nc" :class="{ 'is-active': recordFilter === 'open_nc' }" :aria-pressed="recordFilter === 'open_nc' ? 'true' : 'false'" title="点击只看含待闭环不符合项的任务" @click="setRecordFilter('open_nc')">
+          <button type="button" class="stat-card stat-nc" :class="{ 'is-active': recordFilter === 'open_nc', 'has-alert': stats.openNc > 0 }" :aria-pressed="recordFilter === 'open_nc' ? 'true' : 'false'" title="点击只看含待闭环不符合项的任务" @click="setRecordFilter('open_nc')">
             <span class="stat-icon"><sa-icon name="alert-triangle" :size="21"/></span>
             <span class="stat-body"><span class="stat-num">{{ stats.openNc }}</span><span class="stat-label">待闭环不符合项</span></span>
+            <span class="stat-deco" aria-hidden="true"></span>
           </button>
         </div>
 
@@ -349,7 +327,7 @@
               <h3>{{ filterEmptyTitle }}</h3>
               <p>{{ filterEmptyDesc }}</p>
               <div class="empty-actions">
-                <button type="button" class="btn secondary" @click="setRecordFilter('all')"><sa-icon name="clipboard" :size="15"/>查看全部任务</button>
+                <button type="button" class="btn primary" @click="setRecordFilter('all')"><sa-icon name="clipboard" :size="15"/>查看全部任务</button>
               </div>
             </div>
 
@@ -460,20 +438,16 @@
                 <div class="form-row">
                   <label for="newTitlePrefix">受检对象名称（工序 / 部门 / 供方名称等）</label>
                   <input id="newTitlePrefix" v-model="newForm.title_prefix" class="input" placeholder="如：精密加工一工序 / 勤宇" maxlength="60">
-                  <p class="hint">选择模板并输入受检对象后，下方会自动拼接建议标题，仍可直接修改。</p>
+                  <p class="hint">输入受检对象后，报告标题自动生成；创建后可在页头直接修改。</p>
                 </div>
                 <div class="form-row">
                   <label for="newCheckDate">检查日期</label>
                   <input id="newCheckDate" type="date" v-model="newForm.check_date" class="input">
                 </div>
               </div>
-              <div class="form-row final-title-row-wrap">
-                <label for="newDocTitle">最终报告标题（可编辑预览）</label>
-                <div class="final-title-row">
-                  <input id="newDocTitle" v-model="newForm.document_title" class="input" maxlength="120" placeholder="将按模板规则自动生成，例如：勤宇 - 供方调查表" @input="onDocumentTitleInput">
-                  <button type="button" class="btn small ghost" title="按当前模板与受检对象重新生成建议标题" @click="regenerateDocumentTitle"><sa-icon name="refresh" :size="14"/>重新生成</button>
-                </div>
-                <p class="hint">保存为 <code>meta.document_title</code>，列表卡片、手机端与 Word/PDF 导出统一使用该标题；模板规则：<code>{{ selectedTemplate ? (selectedTemplate.template_name || selectedTemplate.name) : '—' }}</code><span v-if="selectedTemplate && selectedTemplate.title_template">（{{ selectedTemplate.title_template }}）</span>。</p>
+              <div class="new-title-preview" aria-live="polite">
+                <span>报告标题</span>
+                <strong>{{ suggestedTitle }}</strong>
               </div>
               <div class="prev-import-box">
                 <div class="prev-import-head">

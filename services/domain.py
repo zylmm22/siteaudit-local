@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import mimetypes
 import re
 import uuid
@@ -76,11 +77,139 @@ def signature_name_list(value: Any) -> list[str]:
     return [part.strip() for part in re.split(r"[、,，;；\n]+", text) if part.strip()]
 
 
+def _is_signature_image(value: Any) -> bool:
+    return isinstance(value, str) and value.startswith(DATA_IMAGE_PREFIX)
+
+
+def _legacy_signer_id(role: str, index: int, name: str, image: str) -> str:
+    """为没有 id 的旧数据生成确定性 id，保证重复读取/规范化时基线 id 不漂移。"""
+    digest = hashlib.sha1()
+    for part in (role, str(index), name, image):
+        digest.update(part.encode("utf-8"))
+        digest.update(b"\x1f")
+    return "sg-" + digest.hexdigest()[:16]
+
+
+def canonical_signers(meta: Any) -> dict[str, list[dict[str, str]]]:
+    """返回各角色按签字人排列的规范记录：``[{id, name, image}]``。
+
+    - 新记录以 ``meta.signers`` 为准（包含尚未手写的待签姓名，此时 image 为空串）；
+    - 只有旧字段 ``signatures`` / ``signature_images`` 时按原下标迁移，姓名不再与图片脱节；
+    - 对同一份旧数据结果稳定（id 由内容确定性生成），可在每次读取时重复调用。
+    """
+    source = meta if isinstance(meta, dict) else {}
+    raw = source.get("signers")
+    result: dict[str, list[dict[str, str]]] = {}
+    # 空字典等价于“尚未记录任何签字人”（例如 normalize 过的草稿又被旧代码写入旧字段），继续按旧字段迁移；
+    # 只要存在任何非空规范记录就以 meta.signers 为准，不再受可能过时的旧镜像影响。
+    if isinstance(raw, dict) and raw:
+        for role in SIGNATURE_ROLES:
+            items = raw.get(role)
+            if not isinstance(items, list):
+                continue
+            seen: set[str] = set()
+            entries: list[dict[str, str]] = []
+            for index, item in enumerate(items):
+                if not isinstance(item, dict):
+                    continue
+                name = _text(item.get("name"))
+                image_raw = item.get("image")
+                image = image_raw.strip() if _is_signature_image(image_raw) else ""
+                if not name and not image:
+                    continue
+                signer_id = _text(item.get("id"))
+                if not signer_id or signer_id in seen:
+                    base = _legacy_signer_id(role, index, name, image)
+                    signer_id = base
+                    suffix = 1
+                    while signer_id in seen:
+                        signer_id = f"{base}-{suffix}"
+                        suffix += 1
+                seen.add(signer_id)
+                entries.append({"id": signer_id, "name": name, "image": image})
+            if entries:
+                result[role] = entries
+        return result
+
+    raw_sigs = source.get("signatures") if isinstance(source.get("signatures"), dict) else {}
+    raw_imgs = source.get("signature_images") if isinstance(source.get("signature_images"), dict) else {}
+    for role in SIGNATURE_ROLES:
+        sig_val = _text(raw_sigs.get(role))
+        images = signature_image_list(raw_imgs.get(role))
+        if _is_signature_image(sig_val):
+            if not any(_is_signature_image(img) for img in images):
+                images = [sig_val]
+            sig_val = ""
+        names = signature_name_list(sig_val)
+        count = max(len(names), len(images))
+        entries = []
+        for index in range(count):
+            name = names[index] if index < len(names) else ""
+            image = images[index] if index < len(images) and _is_signature_image(images[index]) else ""
+            if not name and not image:
+                continue
+            entries.append({"id": _legacy_signer_id(role, index, name, image), "name": name, "image": image})
+        if entries:
+            result[role] = entries
+    return result
+
+
+def legacy_signature_mirrors(signers: dict[str, list[dict[str, str]]]) -> tuple[dict[str, str], dict[str, str | list[str]]]:
+    """由规范签字人记录派生旧版 ``signatures`` / ``signature_images`` 镜像，兼容旧读取方。"""
+    names_map: dict[str, str] = {}
+    images_map: dict[str, str | list[str]] = {}
+    for role in SIGNATURE_ROLES:
+        entries = signers.get(role) or []
+        names_map[role] = "、".join(entry["name"] for entry in entries if entry.get("name"))
+        last_signed = -1
+        for index, entry in enumerate(entries):
+            if _is_signature_image(entry.get("image")):
+                last_signed = index
+        if last_signed >= 0:
+            images = [entry.get("image") or "" for entry in entries[: last_signed + 1]]
+            images_map[role] = images[0] if len(images) == 1 else images
+    return names_map, images_map
+
+
 def _today_iso(today: str | None = None) -> str:
     return today or date.today().isoformat()
 
 
 # --------------------------------------------------------------------------- 模板
+def _item_group_fields(raw: dict) -> dict:
+    """提取可选的分类/来源元数据（旧模板/旧记录缺失时返回空字典，不虚构字段）。
+
+    统一模型：每个带独立评分的行 = 一个评分项；分类标题只作为 section/category/group_path
+    元数据挂在评分项上，不占评分项、不参与计分。
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    section = normalize_cell(raw.get("section"))
+    category = normalize_cell(raw.get("category"))
+    path_raw = raw.get("group_path")
+    path = [normalize_cell(x) for x in path_raw if normalize_cell(x)] if isinstance(path_raw, list) else []
+    if not path:
+        path = [p for p in (section, category) if p]
+    if not section and path:
+        section = path[0]
+    if not category and len(path) > 1:
+        category = path[1]
+    if section:
+        out["section"] = section
+    if category:
+        out["category"] = category
+    if path:
+        out["group_path"] = path
+    source_no = _text(raw.get("source_no"))
+    source_label = _text(raw.get("source_label"))
+    if source_no:
+        out["source_no"] = source_no
+    if source_label:
+        out["source_label"] = source_label
+    return out
+
+
 def normalize_template(payload: dict, template_id: str) -> dict:
     """规范化检查表模板；items 里的子问题会重新生成 sub_id 与 raw_text。"""
     if not isinstance(payload, dict):
@@ -126,14 +255,14 @@ def normalize_template(payload: dict, template_id: str) -> dict:
             {"sub_id": f"{item_no}-{i}", "text": text}
             for i, text in enumerate(sub_texts, start=1)
         ]
-        items.append(
-            {
-                "item_no": item_no,
-                "max_score": max_score,
-                "raw_text": "\n".join(sub_texts),
-                "sub_items": sub_items,
-            }
-        )
+        item = {
+            "item_no": item_no,
+            "max_score": max_score,
+            "raw_text": "\n".join(sub_texts),
+            "sub_items": sub_items,
+        }
+        item.update(_item_group_fields(raw))
+        items.append(item)
 
     source_type = _text(payload.get("source_type")) or "manual"
     warnings = payload.get("warnings") if isinstance(payload.get("warnings"), list) else []
@@ -490,22 +619,22 @@ def normalize_record(record: dict, today: str | None = None) -> dict:
         if not subs:
             raise ValidationError(f"检查项 {item_no} 至少需要一个子问题。")
 
-        items.append(
-            {
-                "item_no": item_no,
-                "max_score": max_score,
-                "score": score,
-                "raw_text": "\n".join(s["text"] for s in subs),
-                "sub_items": subs,
-                "record_summary": _text(raw.get("record_summary")),
-                "resp_dept": _text(raw.get("resp_dept")),
-                "resp_person": _text(raw.get("resp_person")),
-                # 第 3 阶段：检查项级现场照片与只读 AI 参考（未判不符合的检查项也可拍照识别）
-                "photos": _normalize_photos(raw.get("photos")),
-                "ai_ocr_note": _text(raw.get("ai_ocr_note")),
-                "ai_vision_note": _text(raw.get("ai_vision_note")),
-            }
-        )
+        rec_item = {
+            "item_no": item_no,
+            "max_score": max_score,
+            "score": score,
+            "raw_text": "\n".join(s["text"] for s in subs),
+            "sub_items": subs,
+            "record_summary": _text(raw.get("record_summary")),
+            "resp_dept": _text(raw.get("resp_dept")),
+            "resp_person": _text(raw.get("resp_person")),
+            # 第 3 阶段：检查项级现场照片与只读 AI 参考（未判不符合的检查项也可拍照识别）
+            "photos": _normalize_photos(raw.get("photos")),
+            "ai_ocr_note": _text(raw.get("ai_ocr_note")),
+            "ai_vision_note": _text(raw.get("ai_vision_note")),
+        }
+        rec_item.update(_item_group_fields(raw))
+        items.append(rec_item)
     if not items:
         raise ValidationError("检查记录至少需要一个检查项。")
 
@@ -545,24 +674,10 @@ def normalize_record(record: dict, today: str | None = None) -> dict:
         linked_keys.add((item_no, sub_id))
 
     # ---- meta
-    raw_sigs = raw_meta.get("signatures") if isinstance(raw_meta.get("signatures"), dict) else {}
-    raw_sig_imgs = raw_meta.get("signature_images") if isinstance(raw_meta.get("signature_images"), dict) else {}
-    signatures: dict[str, str] = {}
-    signature_images: dict[str, str | list[str]] = {}
-    for key in SIGNATURE_ROLES:
-        sig_val = _text(raw_sigs.get(key))
-        img_values = signature_image_list(raw_sig_imgs.get(key))
-        # 手机端按第 2 阶段约定把手写签名 PNG 直接存入 meta.signatures[role]；
-        # 落盘到 PC 时迁移到 meta.signature_images，同时保留多人姓名文本。
-        if isinstance(sig_val, str) and sig_val.startswith(DATA_IMAGE_PREFIX):
-            img_values = [sig_val]
-            sig_val = ""
-        signatures[key] = sig_val
-        images = [img for img in img_values if isinstance(img, str) and img.startswith(DATA_IMAGE_PREFIX)]
-        raw_images = raw_sig_imgs.get(key)
-        if isinstance(raw_images, list) or (img_values and any(images)):
-            # 单个旧签名字段继续输出字符串，避免破坏已有记录；多人或带空位的列表保持原顺序。
-            signature_images[key] = img_values[0] if len(img_values) == 1 else img_values
+    # 签字人记录是唯一事实来源：新客户端提交 meta.signers；旧记录/旧客户端从
+    # signatures（姓名文本）+ signature_images（按位置排列的图片）迁移，id 确定性生成。
+    signers = canonical_signers(raw_meta)
+    signatures, signature_images = legacy_signature_mirrors(signers)
 
     status = _text(raw_meta.get("status")) or "draft"
     if status not in RECORD_STATUSES:
@@ -596,6 +711,7 @@ def normalize_record(record: dict, today: str | None = None) -> dict:
         "status": status,
         "prev_record_id": prev_record_id,
         "signatures": signatures,
+        "signers": signers,
         "created_at": _text(raw_meta.get("created_at")) or now_iso(),
         "updated_at": now_iso(),
     }
@@ -638,21 +754,21 @@ def create_record_from_template(
             {"sub_id": s["sub_id"], "text": s["text"], "status": "pending"}
             for s in raw.get("sub_items", [])
         ]
-        items.append(
-            {
-                "item_no": raw["item_no"],
-                "max_score": raw.get("max_score", 5),
-                "score": 0,
-                "raw_text": "\n".join(s["text"] for s in sub_items),
-                "sub_items": sub_items,
-                "record_summary": "",
-                "resp_dept": "",
-                "resp_person": "",
-                "photos": [],
-                "ai_ocr_note": "",
-                "ai_vision_note": "",
-            }
-        )
+        rec_item = {
+            "item_no": raw["item_no"],
+            "max_score": raw.get("max_score", 5),
+            "score": 0,
+            "raw_text": "\n".join(s["text"] for s in sub_items),
+            "sub_items": sub_items,
+            "record_summary": "",
+            "resp_dept": "",
+            "resp_person": "",
+            "photos": [],
+            "ai_ocr_note": "",
+            "ai_vision_note": "",
+        }
+        rec_item.update(_item_group_fields(raw))
+        items.append(rec_item)
     draft = {
         "schema_version": SCHEMA_VERSION,
         "meta": {

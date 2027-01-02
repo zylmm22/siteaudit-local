@@ -9,17 +9,12 @@
       if (!this.record) return;
       const label = (slot.name ? slot.roleLabel + ' · ' + slot.name : slot.roleLabel) || '';
       if (!window.confirm(`确定清除“${label}”的签名吗？`)) return;
-      const images = M.signatureImages(this.record, slot.role);
-      images[slot.index] = '';
-      while (images.length && !images[images.length - 1]) images.pop();
-      if (!this.record.meta.signature_images) this.record.meta.signature_images = {};
-      if (images.length) this.record.meta.signature_images[slot.role] = images;
-      else delete this.record.meta.signature_images[slot.role];
+      M.clearSignerImage(this.record, slot.role, slot.id);
       await this.touchAndSave(true);
     },
     openSig(slot) {
       this.sigRole = slot.role;
-      this.sigIndex = slot.index;
+      this.sigId = slot.id;
       this.sigRoleLabel = slot.name ? `${slot.roleLabel} · ${slot.name}` : slot.roleLabel;
       this.sigInitial = slot.image || '';
       this.sigOpen = true;
@@ -111,10 +106,7 @@
       const octx = out.getContext('2d');
       octx.drawImage(canvas, 0, 0, out.width, out.height);
       const dataUrl = out.toDataURL('image/png');
-      const images = M.signatureImages(this.record, this.sigRole);
-      images[this.sigIndex] = dataUrl;
-      if (!this.record.meta.signature_images) this.record.meta.signature_images = {};
-      this.record.meta.signature_images[this.sigRole] = images;
+      M.applySignerImage(this.record, this.sigRole, this.sigId, dataUrl);
       this.sigOpen = false;
       await this.touchAndSave(true);
       this.toast(this.sigRoleLabel + '签名已保存到本机', 'success', 2200);
@@ -147,7 +139,9 @@
       if (!this.record) throw new Error('没有可导出的任务');
       if (typeof window.JSZip !== 'function') throw new Error('JSZip 库未加载，请刷新页面后重试');
       const record = M.clone(this.record);
-      // 姓名保留在 signatures；多人手写图片按签字人顺序保存在 signature_images。
+      // 规范数据在 meta.signers（含稳定 id）；同时刷新旧字段镜像，兼容不带清单的旧任务回传。
+      M.ensureSigners(record.meta);
+      M.syncLegacySignatures(record.meta);
       record.meta.updated_at = new Date().toISOString();
       const zip = new JSZip();
       zip.file('record.json', JSON.stringify(record, null, 2));

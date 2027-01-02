@@ -24,49 +24,178 @@
     return SA.labels.severity[sev] || 'normal';
   };
 
+  SA.SIGNATURE_ROLES = ['leader', 'deputy', 'members', 'auditee'];
+  SA.isSignatureImage = function (value) {
+    return typeof value === 'string' && value.indexOf('data:' + 'image/') === 0;
+  };
   SA.signatureNames = function (value) {
-    const text = typeof value === 'string' ? value.trim() : '';
-    if (!text || text.indexOf('data:image/') === 0) return [];
-    return text.split(/[、,，;；\n]+/).map((name) => name.trim()).filter(Boolean);
+    const text = typeof value === 'string' && !SA.isSignatureImage(value) ? value.trim() : '';
+    return text ? text.split(/[、,，;；\n]+/).map((name) => name.trim()).filter(Boolean) : [];
   };
-
-  SA.signatureImageValues = function (meta, role) {
-    const source = meta || {};
-    const raw = (source.signature_images || {})[role];
-    const values = Array.isArray(raw) ? raw.slice() : (typeof raw === 'string' ? [raw] : []);
-    const legacy = (source.signatures || {})[role];
-    if (typeof legacy === 'string' && legacy.indexOf('data:' + 'image/') === 0) return [legacy];
-    return values.map((image) => (typeof image === 'string' ? image : ''));
+  SA.newSignerId = function () {
+    const rand = Math.random().toString(36).slice(2, 10);
+    return 'sg-' + Date.now().toString(36) + rand;
   };
-
-  SA.signatureEntries = function (meta, role) {
-    const signature = (meta || {}).signatures || {};
-    const names = SA.signatureNames(signature[role.key]);
-    return SA.signatureImageValues(meta, role.key).reduce((entries, image, index) => {
-      if (image) {
-        entries.push({
-          role: role.key,
-          roleLabel: role.label,
-          index,
-          name: names[index] || '',
-          image,
-        });
+  // 旧记录/旧缓存没有 meta.signers：按旧姓名文本与图片下标迁移成带稳定 id 的签字人记录。
+  SA.signersFromLegacy = function (meta) {
+    const result = {};
+    SA.SIGNATURE_ROLES.forEach((role) => {
+      const text = (((meta || {}).signatures || {})[role]);
+      const legacy = SA.isSignatureImage(text) ? [text] : [];
+      const raw = (((meta || {}).signature_images || {})[role]);
+      const stored = Array.isArray(raw) ? raw.slice() : (typeof raw === 'string' ? [raw] : []);
+      const images = (stored.some(SA.isSignatureImage) ? stored : legacy).map((img) => (SA.isSignatureImage(img) ? img : ''));
+      const names = SA.signatureNames(text);
+      const count = Math.max(names.length, images.length);
+      const entries = [];
+      for (let i = 0; i < count; i += 1) {
+        const name = names[i] || '';
+        const image = images[i] || '';
+        if (name || image) entries.push({ id: SA.newSignerId(), name, image });
       }
-      return entries;
-    }, []);
+      if (entries.length) result[role] = entries;
+    });
+    return result;
   };
-
+  // 取得（必要时懒迁移）规范签字人记录。所有增删改只操作 meta.signers，姓名与图片永远在同一条记录里。
+  SA.ensureSigners = function (meta) {
+    if (!meta || typeof meta !== 'object') return {};
+    if (!meta.signers || typeof meta.signers !== 'object' || Array.isArray(meta.signers)) {
+      meta.signers = SA.signersFromLegacy(meta);
+    }
+    const seen = new Set();
+    SA.SIGNATURE_ROLES.forEach((role) => {
+      const list = Array.isArray(meta.signers[role]) ? meta.signers[role] : [];
+      const clean = [];
+      list.forEach((item) => {
+        if (!item || typeof item !== 'object') return;
+        const name = typeof item.name === 'string' ? item.name.trim() : '';
+        const image = SA.isSignatureImage(item.image) ? item.image : '';
+        if (!name && !image) return;
+        let id = typeof item.id === 'string' ? item.id.trim() : '';
+        if (!id || seen.has(id)) id = SA.newSignerId();
+        seen.add(id);
+        clean.push({ id, name, image });
+      });
+      // 渲染期会反复调用本函数（computed/render）：内容未变时绝不回写响应式对象，否则触发无限重渲染。
+      if (clean.length) {
+        const same = Array.isArray(meta.signers[role]) && clean.length === list.length &&
+          clean.every((entry, index) => entry.id === list[index].id && entry.name === list[index].name && entry.image === list[index].image);
+        if (!same) meta.signers[role] = clean;
+      } else if (Object.prototype.hasOwnProperty.call(meta.signers, role)) {
+        delete meta.signers[role];
+      }
+    });
+    return meta.signers;
+  };
+  // 同步旧字段镜像，供旧缓存页面/旧协议回传兼容；规范数据仍只认 meta.signers。
+  SA.syncLegacySignatures = function (meta) {
+    if (!meta || typeof meta !== 'object') return;
+    const signers = SA.ensureSigners(meta);
+    const signatures = {};
+    const imagesMap = {};
+    SA.SIGNATURE_ROLES.forEach((role) => {
+      const entries = signers[role] || [];
+      signatures[role] = entries.filter((e) => e.name).map((e) => e.name).join('、');
+      let lastSigned = -1;
+      entries.forEach((entry, index) => { if (entry.image) lastSigned = index; });
+      if (lastSigned >= 0) {
+        const images = entries.slice(0, lastSigned + 1).map((entry) => entry.image || '');
+        imagesMap[role] = images.length === 1 ? images[0] : images;
+      }
+    });
+    meta.signatures = signatures;
+    meta.signature_images = imagesMap;
+  };
+  SA.signedSigners = function (meta, role) {
+    const list = (SA.ensureSigners(meta)[role.key] || []).filter((entry) => !!entry.image);
+    return list.map((entry) => ({ id: entry.id, role: role.key, roleLabel: role.label, name: entry.name || '', image: entry.image }));
+  };
   SA.nextSignature = function (meta, role) {
-    const signature = (meta || {}).signatures || {};
-    const names = SA.signatureNames(signature[role.key]);
-    const index = SA.signatureImageValues(meta, role.key).length;
-    return {
-      role: role.key,
-      roleLabel: role.label,
-      index,
-      name: names[index] || '',
-      image: '',
-    };
+    const list = SA.ensureSigners(meta)[role.key] || [];
+    // 先补已录姓名但还没手写的待签位，其次才新建未命名签字位；不再用数组长度当身份。
+    const pending = list.find((entry) => !entry.image);
+    if (pending) return { id: pending.id, role: role.key, roleLabel: role.label, name: pending.name || '', image: '', isNew: false };
+    const names = SA.signatureNames((((meta || {}).signatures || {})[role.key]));
+    const used = {};
+    list.forEach((entry) => { if (entry.name) used[entry.name] = (used[entry.name] || 0) + 1; });
+    let name = '';
+    for (let i = 0; i < names.length; i += 1) {
+      const candidate = names[i];
+      if (used[candidate]) { used[candidate] -= 1; continue; }
+      name = candidate;
+      break;
+    }
+    return { id: SA.newSignerId(), role: role.key, roleLabel: role.label, name, image: '', isNew: true };
+  };
+  SA.applySignerImage = function (meta, roleKey, signerId, dataUrl) {
+    const signers = SA.ensureSigners(meta);
+    const list = signers[roleKey] || (signers[roleKey] = []);
+    let entry = list.find((item) => item.id === signerId);
+    if (!entry) {
+      entry = { id: signerId || SA.newSignerId(), name: '', image: '' };
+      list.push(entry);
+    }
+    entry.image = dataUrl;
+    SA.syncLegacySignatures(meta);
+    return entry;
+  };
+  SA.clearSignerImage = function (meta, roleKey, signerId) {
+    const signers = SA.ensureSigners(meta);
+    const list = signers[roleKey] || [];
+    const index = list.findIndex((item) => item.id === signerId);
+    if (index < 0) return;
+    if (list[index].name) list[index].image = '';
+    else list.splice(index, 1); // 未命名且未签的空位没有保留价值
+    if (!list.length) delete signers[roleKey];
+    SA.syncLegacySignatures(meta);
+  };
+  SA.renameSigner = function (meta, roleKey, signerId, name) {
+    const signers = SA.ensureSigners(meta);
+    const list = signers[roleKey] || [];
+    const entry = list.find((item) => item.id === signerId);
+    if (!entry) return;
+    entry.name = typeof name === 'string' ? name.trim() : '';
+    SA.syncLegacySignatures(meta);
+  };
+  // 姓名输入框改动时：已签的人按姓名保留其记录（改名请直接改签名位上的姓名），
+  // 仅重建未签的待签位；删掉一个已签姓名不会让后面的签名换人。
+  SA.reconcileSignerNames = function (meta, roleKey, text) {
+    const signers = SA.ensureSigners(meta);
+    const existing = (signers[roleKey] || []).slice();
+    const planned = SA.signatureNames(text);
+    const signedByName = {};
+    const pendingByName = {};
+    existing.forEach((entry) => {
+      if (!entry.image) return;
+      const key = entry.name || '';
+      (signedByName[key] = signedByName[key] || []).push(entry);
+    });
+    existing.forEach((entry) => {
+      if (entry.image) return;
+      const key = entry.name || '';
+      (pendingByName[key] = pendingByName[key] || []).push(entry);
+    });
+    const result = [];
+    const consumed = new Set();
+    planned.forEach((name) => {
+      if (signedByName[name] && signedByName[name].length) {
+        const hit = signedByName[name].shift();
+        consumed.add(hit.id);
+        result.push(hit);
+      } else if (pendingByName[name] && pendingByName[name].length) {
+        result.push(pendingByName[name].shift());
+      } else {
+        result.push({ id: SA.newSignerId(), name, image: '' });
+      }
+    });
+    existing.forEach((entry) => {
+      if (!entry.image) return;
+      if (!consumed.has(entry.id)) result.push(entry); // 已签但姓名被从文本里删掉：签名保留在末尾
+    });
+    if (result.length) signers[roleKey] = result;
+    else delete signers[roleKey];
+    return signers[roleKey] || [];
   };
 
   SA.todayISO = function () {
