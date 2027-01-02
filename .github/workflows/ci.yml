@@ -32,7 +32,7 @@ jobs:
         run: |
           python -m pytest -q --junitxml=pytest-results.xml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/check_test_results.py pytest-results.xml --min-passed 147 --max-skipped 2
+          python scripts/check_test_results.py pytest-results.xml --min-passed 149 --max-skipped 0
 
       - name: Set up Node.js for dev-only lint/JS tests
         uses: actions/setup-node@v4

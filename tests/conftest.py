@@ -20,7 +20,7 @@ from services.parsers import parse_template_file  # noqa: E402
 from services.storage import Storage  # noqa: E402
 
 
-def _build_sample_pdf() -> bytes:
+def _build_sample_pdf(meta_title: str = "") -> bytes:
     """生成一份 20 项 / 42 子问 / 满分 100 的合成检查表 PDF（真实样例 PDF 未入库时的固定夹具）。"""
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
@@ -50,11 +50,92 @@ def _build_sample_pdf() -> bytes:
         text = "".join(special.get(no, default))
         rows.append([Paragraph(str(no), cell), Paragraph("5", cell), Paragraph(text, cell), Paragraph("", cell), Paragraph("", cell), Paragraph("", cell)])
     buf = BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=36, rightMargin=36, topMargin=36, bottomMargin=36)
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=landscape(A4),
+        leftMargin=36,
+        rightMargin=36,
+        topMargin=36,
+        bottomMargin=36,
+        title=meta_title or None,
+    )
     table = Table(rows, colWidths=[40, 60, 430, 140, 60, 60], repeatRows=1)
     table.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.black), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
     doc.build([Paragraph("生产过程监督检查记录", heading), table])
     return buf.getvalue()
+
+
+def _build_supplier_survey_pdf() -> bytes:
+    """生成 46 题 / 0-4 分制的合成《供方调查表》PDF：无标准检查项目表头，走供方调查回退解析。"""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
+
+    pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    cell = ParagraphStyle("cell", fontName="STSong-Light", fontSize=9, leading=12, wordWrap="CJK")
+    heading = ParagraphStyle("heading", fontName="STSong-Light", fontSize=16, leading=22)
+    rows = [[Paragraph(h, cell) for h in ["", "调查项目", "", "评分说明"]]]
+    for no in range(1, 47):
+        rows.append(
+            [
+                Paragraph(str(no), cell),
+                Paragraph(f"供应商是否建立了第 {no} 项过程控制要求并有效执行？", cell),
+                Paragraph("", cell),
+                Paragraph("", cell),
+            ]
+        )
+    buf = BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=landscape(A4),
+        leftMargin=36,
+        rightMargin=36,
+        topMargin=36,
+        bottomMargin=36,
+        title="北京示例制造有限公司",
+    )
+    table = Table(rows, colWidths=[40, 520, 60, 160], repeatRows=1)
+    table.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.black), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    doc.build(
+        [
+            Paragraph("供方调查表（通用）", heading),
+            Paragraph("0=无相应计划<br/>1=有计划未实施<br/>2=部分实施<br/>3=大部分实施<br/>4=完全实施", cell),
+            table,
+        ]
+    )
+    return buf.getvalue()
+
+
+def _build_header_first_xlsx() -> bytes:
+    """生成第 1 行就是表头、无独立标题行的合成 Excel（题目含“记录”，不能当模板标题）。"""
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["序号", "检查项目", "评分", "备注"])
+    ws.append([1, "技术-B1 是否按计划实施？", 4, ""])
+    ws.append([2, "技术-B2 是否保留记录？", 4, ""])
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+@pytest.fixture(scope="session")
+def company_titled_pdf_bytes() -> bytes:
+    return _build_sample_pdf(meta_title="北京示例制造有限公司")
+
+
+@pytest.fixture(scope="session")
+def header_first_xlsx_bytes() -> bytes:
+    return _build_header_first_xlsx()
+
+
+@pytest.fixture(scope="session")
+def supplier_survey_pdf_bytes() -> bytes:
+    return _build_supplier_survey_pdf()
 
 
 @pytest.fixture(scope="session")

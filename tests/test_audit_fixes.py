@@ -250,24 +250,20 @@ def test_fix5_ensure_cert_resigns_leaf_when_ca_or_keys_mismatch(tmp_path):
 
 
 # --------------------------------------------------------------------------- #6 标题提取不误取公司名/问句
-def test_fix6_title_extraction_ignores_company_metadata_and_question_lines(tmp_path):
+def test_fix6_title_extraction_ignores_company_metadata_and_question_lines(company_titled_pdf_bytes, header_first_xlsx_bytes):
     from services.parsers.title_extract import extract_document_title
     from services.parsers import parse_template_file
 
-    pdf = Path("检查表样式/《生产过程监督检查考核办法》表单(1).pdf")
-    if not pdf.is_file():
-        pytest.skip("缺少《生产过程监督检查考核办法》样例 PDF")
-    got = extract_document_title("pdf", pdf.read_bytes(), pdf.name)
-    assert "有限公司" not in got
-    parsed = parse_template_file(pdf.name, pdf.read_bytes())
+    pdf_name = "《生产过程监督检查考核办法》表单(1).pdf"
+    got = extract_document_title("pdf", company_titled_pdf_bytes, pdf_name)
+    assert "有限公司" not in got and got == "生产过程监督检查记录"
+    parsed = parse_template_file(pdf_name, company_titled_pdf_bytes)
     assert parsed["template_name"] == "过程监督检查记录"
 
     # Excel 第 1 行就是表头（无独立标题行）：不能拿含“记录”的 B1 题目当标题，回退文件名
-    xlsx = Path("检查表样式/供方调查表（）通用.xlsx")
-    if xlsx.is_file():
-        p2 = parse_template_file(xlsx.name, xlsx.read_bytes())
-        assert len(p2["name"]) <= 20 and "技术-B1" not in p2["name"]
-        assert p2["template_name"] != p2["items"][0]["raw_text"][:40]
+    p2 = parse_template_file("供方调查表（通用）.xlsx", header_first_xlsx_bytes)
+    assert len(p2["name"]) <= 20 and "技术-B1" not in p2["name"]
+    assert p2["template_name"] != p2["items"][0]["raw_text"][:40]
 
 
 # --------------------------------------------------------------------------- #7 Excel 纵向合并单元格不翻倍满分
@@ -479,13 +475,10 @@ def test_fix12_import_copies_referenced_photo_and_delete_cleans_exports(storage,
 
 
 # --------------------------------------------------------------------------- #13 供方调查表 PDF 回退解析
-def test_fix13_supplier_survey_pdf_fallback_parse():
+def test_fix13_supplier_survey_pdf_fallback_parse(supplier_survey_pdf_bytes):
     from services.parsers import parse_template_file
 
-    pdf = Path("检查表样式/供方调查表（通用）.pdf")
-    if not pdf.is_file():
-        pytest.skip("缺少供方调查表（通用）.pdf 样例")
-    res = parse_template_file(pdf.name, pdf.read_bytes())
+    res = parse_template_file("供方调查表（通用）.pdf", supplier_survey_pdf_bytes)
     assert len(res["items"]) == 46
     assert [it["item_no"] for it in res["items"]] == list(range(1, 47))
     assert all(it["max_score"] == 4 for it in res["items"])
