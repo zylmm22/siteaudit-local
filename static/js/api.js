@@ -45,7 +45,7 @@
     try {
       res = await fetch(url, opts);
     } catch (e) {
-      throw new Error('无法连接本机服务，请确认 start.bat 窗口仍在运行。');
+      throw new Error('无法连接本机服务，请确认 start.bat 窗口仍在运行。', { cause: e });
     }
     if (!res.ok) throw await parseError(res);
     if (res.status === 204) return null;
@@ -123,7 +123,7 @@
       try {
         res = await fetch(url, { method: 'GET', headers: withToken(), cache: 'no-store' });
       } catch (e) {
-        throw new Error('无法连接本机服务，请确认 start.bat 窗口仍在运行。');
+        throw new Error('无法连接本机服务，请确认 start.bat 窗口仍在运行。', { cause: e });
       }
       if (!res.ok) throw await parseError(res);
       const blob = await res.blob();
@@ -145,7 +145,7 @@
       try {
         res = await fetch(url, { method: 'POST', headers: withToken() });
       } catch (e) {
-        throw new Error('无法连接本机服务，请确认 start.bat 窗口仍在运行。');
+        throw new Error('无法连接本机服务，请确认 start.bat 窗口仍在运行。', { cause: e });
       }
       if (!res.ok) throw await parseError(res);
       const blob = await res.blob();
@@ -166,7 +166,7 @@
       try {
         res = await fetch(url, { headers: withToken() });
       } catch (e) {
-        throw new Error('无法连接本机服务，请确认 start.bat 窗口仍在运行。');
+        throw new Error('无法连接本机服务，请确认 start.bat 窗口仍在运行。', { cause: e });
       }
       if (!res.ok) throw await parseError(res);
       const blob = await res.blob();

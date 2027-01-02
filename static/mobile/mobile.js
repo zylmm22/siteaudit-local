@@ -49,8 +49,16 @@
       clearTimeout(this._sigResizeTimer);
       this._sigResizeTimer = setTimeout(() => {
         if (!this.sigOpen || !this.$refs.sigCanvas) return;
-        this.sigInitial = this.sigHasStroke ? this.$refs.sigCanvas.toDataURL('image/png') : this.sigInitial;
-        this.initSigCanvas();
+        if (this.sigHasStroke) {
+          const src = this.$refs.sigCanvas;
+          const snap = document.createElement('canvas');
+          snap.width = src.width;
+          snap.height = src.height;
+          snap.getContext('2d').drawImage(src, 0, 0);
+          this.initSigCanvas(snap);
+        } else {
+          this.initSigCanvas();
+        }
       }, 180);
     };
     window.addEventListener('online', this._onOnline);

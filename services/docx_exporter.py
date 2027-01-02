@@ -225,9 +225,10 @@ def render_docx(
             nc["before_imgs"] = _photos_to_inline(tpl, nc.get("before_photos", []), storage, max_w_cm=5.8, max_h_cm=5.0, keepalive=keepalive)
             nc["after_imgs"] = _photos_to_inline(tpl, nc.get("after_photos", []), storage, max_w_cm=5.8, max_h_cm=5.0, keepalive=keepalive)
             resp_sign = nc.get("resp_sign") or ""
-            sign_img = _signature_value(tpl, resp_sign, 2.8, keepalive) if resp_sign.startswith("data:" + "image/") else None
-            if sign_img is not None:
-                nc["resp_sign"] = sign_img
+            if isinstance(resp_sign, str) and resp_sign.startswith("data:"):
+                # data URL 只允许转成图片；解码失败/超限/伪造时绝不能把整段 base64 原文写进正式报告。
+                sign_img = _signature_value(tpl, resp_sign, 2.8, keepalive)
+                nc["resp_sign"] = sign_img if sign_img is not None else "（签名图片无法解析）"
 
         # ---- 检查项现场照片（检查记录栏内拼图）与上期复查现场照片
         for item in ctx["items"]:

@@ -29,8 +29,10 @@ from services.storage import Storage
 
 OFFLINE_TEMPLATE_PATH = BASE_DIR / "templates" / "offline_task_template.html"
 MOBILE_CSS_PATH = BASE_DIR / "static" / "mobile" / "mobile.css"
+AUDIT_CORE_PATH = BASE_DIR / "static" / "js" / "audit-core.js"
 TASK_TOKEN = "/*__OFFLINE_TASK__*/null"
 CSS_TOKEN = "/*__MOBILE_CSS__*/"
+CORE_TOKEN = "/*__AUDIT_CORE_JS__*/"
 TASK_FORMAT = "siteaudit-offline-task-v1"
 PREVIEW_MAX_SIDE = 1280
 PREVIEW_QUALITY = 72
@@ -119,12 +121,19 @@ def render_offline_task_html(
         raise ExportError(f"离线任务页面模板不存在：{template_path}", 500, "offline_template_missing")
     if not css_path.is_file():
         raise ExportError(f"手机端样式表不存在：{css_path}", 500, "offline_css_missing")
+    core_path = AUDIT_CORE_PATH
+    if not core_path.is_file():
+        raise ExportError(f"共享核心脚本不存在：{core_path}", 500, "offline_core_missing")
     html = template_path.read_text(encoding="utf-8")
     if TASK_TOKEN not in html:
         raise ExportError("离线任务模板缺少数据占位符 /*__OFFLINE_TASK__*/null。", 500, "offline_template_invalid")
     if CSS_TOKEN not in html:
         raise ExportError("离线任务模板缺少样式占位符 /*__MOBILE_CSS__*/。", 500, "offline_template_invalid")
+    if CORE_TOKEN not in html:
+        raise ExportError("离线任务模板缺少共享核心占位符 /*__AUDIT_CORE_JS__*/。", 500, "offline_template_invalid")
     task = build_offline_task(record, storage)
     css = css_path.read_text(encoding="utf-8")
+    core_js = core_path.read_text(encoding="utf-8").replace("</script", "<\\/script")
     html = html.replace(CSS_TOKEN, css, 1)
+    html = html.replace(CORE_TOKEN, core_js, 1)
     return html.replace(TASK_TOKEN, json_for_inline_script(task), 1)

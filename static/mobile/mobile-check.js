@@ -257,7 +257,10 @@
       const arr = kind === 'before' ? nc.photos_before : (nc.rectification && nc.rectification.photos_after);
       if (!arr) return;
       const idx = arr.findIndex((p) => p.id === photo.id);
-      if (idx >= 0) arr.splice(idx, 1);
+      if (idx >= 0) {
+        arr.splice(idx, 1);
+        M.markPhotoRemoved(this.record.meta, photo.id);
+      }
       try { await DB.deletePhoto(this.record.meta.record_id, nc.nc_id, kind, photo.id); } catch (e) { /* ignore */ }
       if (this.photoUrls[photo.id]) {
         try { URL.revokeObjectURL(this.photoUrls[photo.id]); } catch (e) { /* ignore */ }
@@ -272,7 +275,10 @@
     async removePrevPhoto(p, photo) {
       if (!p.onsite_review || !Array.isArray(p.onsite_review.photos)) return;
       const idx = p.onsite_review.photos.findIndex((x) => x.id === photo.id);
-      if (idx >= 0) p.onsite_review.photos.splice(idx, 1);
+      if (idx >= 0) {
+        p.onsite_review.photos.splice(idx, 1);
+        M.markPhotoRemoved(this.record.meta, photo.id);
+      }
       try { await DB.deletePhoto(this.record.meta.record_id, p.nc_id, 'prev', photo.id); } catch (e) { /* ignore */ }
       if (this.photoUrls[photo.id]) {
         try { URL.revokeObjectURL(this.photoUrls[photo.id]); } catch (e) { /* ignore */ }

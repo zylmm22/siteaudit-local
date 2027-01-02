@@ -6,11 +6,8 @@ import io
 import json
 import zipfile
 
-import pytest
 
 from services.domain import create_record_from_template, normalize_record
-from services.errors import ValidationError
-from services.mobile_sync import sync_mobile_form, sync_mobile_zip
 from services.storage import Storage
 
 
@@ -99,7 +96,7 @@ def test_mobile_pages_and_task_endpoints(client, sample_pdf_bytes, sample_templa
 
 
 def test_sync_zip_creates_and_updates_with_photos_and_signatures(client, sample_template, sample_photo_bytes, signature_data_url):
-    tpl = client.post("/api/templates", json=sample_template).json()
+    client.post("/api/templates", json=sample_template)
     rec = _mobile_record(sample_template)
     rec["meta"]["signatures"]["leader"] = signature_data_url
     zip_bytes = _make_zip(rec, {"mobile_photo.jpg": sample_photo_bytes, "prev_photo.jpg": sample_photo_bytes})
@@ -144,7 +141,7 @@ def test_sync_zip_creates_and_updates_with_photos_and_signatures(client, sample_
 
 
 def test_sync_form_json_plus_images(client, sample_template, sample_photo_bytes):
-    tpl = client.post("/api/templates", json=sample_template).json()
+    client.post("/api/templates", json=sample_template)
     rec = _mobile_record(sample_template)
     rec["meta"]["signatures"]["leader"] = ""
     rec["prev_unclosed_ncs"] = []
@@ -172,7 +169,7 @@ def test_sync_form_json_plus_images(client, sample_template, sample_photo_bytes)
 
 
 def test_sync_errors(client, sample_template, sample_photo_bytes):
-    tpl = client.post("/api/templates", json=sample_template).json()
+    client.post("/api/templates", json=sample_template)
     rec = _mobile_record(sample_template)
     rec["meta"]["signatures"]["leader"] = ""
     rec["prev_unclosed_ncs"] = []

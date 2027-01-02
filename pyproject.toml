@@ -1,0 +1,11 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 140
+exclude = [".venv", "node_modules", "data", "static", "templates", "__pycache__", ".pytest_cache"]
+
+[tool.ruff.lint]
+# 以“能阻止真实缺陷”的规则集为门禁：语法/未定义名称/重复定义/未使用导入等（pyflakes + pycodestyle 错误类）。
+select = ["E4", "E7", "E9", "F"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -170,6 +170,7 @@
   <div class="m-toasts" id="toasts" aria-live="polite"></div>
 </div>
 
+<script>/*__AUDIT_CORE_JS__*/</script>
 <script>
 (function () {
   'use strict';
@@ -242,83 +243,18 @@
     if (!text) text = fallback || 'file';
     return text.slice(-120);
   }
-  function isDataImage(val) { return typeof val === 'string' && val.indexOf('data:' + 'image/') === 0; }
-  function newSignerId() {
-    return 'sg-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
-  }
-  function signatureNames(value) {
-    if (typeof value !== 'string' || !value.trim() || isDataImage(value)) return [];
-    return value.split(/[、,，;；\n]+/).map(function (name) { return name.trim(); }).filter(Boolean);
-  }
-  function signatureImageList(value) {
-    const values = Array.isArray(value) ? value : (typeof value === 'string' ? [value] : []);
-    return values.map(function (image) { return isDataImage(image) ? image : ''; });
-  }
-  // 旧缓存/旧任务迁移：姓名与图片按旧下标配对后立刻固定为带 id 的签字人记录。
-  function signersFromLegacy(m) {
-    const result = {};
-    ROLES.forEach(function (role) {
-      const text = ((m.signatures || {})[role.key]);
-      const legacy = isDataImage(text) ? [text] : [];
-      const stored = signatureImageList((m.signature_images || {})[role.key]);
-      const images = (stored.some(Boolean) ? stored : legacy);
-      const names = signatureNames(text);
-      const count = Math.max(names.length, images.length);
-      const entries = [];
-      for (let i = 0; i < count; i += 1) {
-        const name = names[i] || '';
-        const image = images[i] || '';
-        if (name || image) entries.push({ id: newSignerId(), name: name, image: image });
-      }
-      if (entries.length) result[role.key] = entries;
-    });
-    return result;
-  }
-  function ensureSignersIn(m) {
-    if (!m) return {};
-    if (!m.signers || typeof m.signers !== 'object' || Array.isArray(m.signers)) m.signers = signersFromLegacy(m);
-    const seen = {};
-    ROLES.forEach(function (role) {
-      const list = Array.isArray(m.signers[role.key]) ? m.signers[role.key] : [];
-      const clean = [];
-      list.forEach(function (item) {
-        if (!item || typeof item !== 'object') return;
-        const name = typeof item.name === 'string' ? item.name.trim() : '';
-        const image = isDataImage(item.image) ? item.image : '';
-        if (!name && !image) return;
-        let id = typeof item.id === 'string' ? item.id.trim() : '';
-        if (!id || seen[id]) id = newSignerId();
-        seen[id] = true;
-        clean.push({ id: id, name: name, image: image });
-      });
-      if (clean.length) {
-        var same = Array.isArray(m.signers[role.key]) && clean.length === list.length &&
-          clean.every(function (entry, index) { return entry.id === list[index].id && entry.name === list[index].name && entry.image === list[index].image; });
-        if (!same) m.signers[role.key] = clean;
-      } else if (Object.prototype.hasOwnProperty.call(m.signers, role.key)) {
-        delete m.signers[role.key];
-      }
-    });
-    return m.signers;
-  }
-  function syncLegacySignatures() {
+  const CORE = window.SiteAuditCore;
+  if (!CORE) throw new Error('SiteAuditCore 未加载，无法初始化离线任务。');
+  function isDataImage(val) { return CORE.isSafeImage(val); }
+  function markPhotoRemoved(photoId) {
+    if (!photoId) return;
     const m = meta();
-    const signers = ensureSignersIn(m);
-    const signatures = {};
-    const imagesMap = {};
-    ROLES.forEach(function (role) {
-      const entries = signers[role.key] || [];
-      signatures[role.key] = entries.filter(function (e) { return !!e.name; }).map(function (e) { return e.name; }).join('、');
-      let lastSigned = -1;
-      entries.forEach(function (entry, index) { if (entry.image) lastSigned = index; });
-      if (lastSigned >= 0) {
-        const images = entries.slice(0, lastSigned + 1).map(function (entry) { return entry.image || ''; });
-        imagesMap[role.key] = images.length === 1 ? images[0] : images;
-      }
-    });
-    m.signatures = signatures;
-    m.signature_images = imagesMap;
+    if (!m) return;
+    const list = Array.isArray(m.removed_photo_ids) ? m.removed_photo_ids.slice() : [];
+    if (list.indexOf(photoId) < 0) list.push(photoId);
+    m.removed_photo_ids = list;
   }
+  function ensureSignersIn(m) { return CORE.ensureSigners(m); }
   function signatureSlots(role) {
     const entries = ensureSignersIn(meta())[role.key] || [];
     return entries.filter(function (entry) { return !!entry.image; }).map(function (entry, index) {
@@ -326,33 +262,14 @@
     });
   }
   function nextSignature(role) {
-    const list = ensureSignersIn(meta())[role.key] || [];
-    const pending = list.find(function (entry) { return !entry.image; });
-    if (pending) return { id: pending.id, role: role.key, roleLabel: role.label, index: signatureSlots(role).length, name: pending.name || '', image: '' };
-    return { id: newSignerId(), role: role.key, roleLabel: role.label, index: signatureSlots(role).length, name: '', image: '' };
+    const base = CORE.nextSignature(meta(), role.key, role.label);
+    return Object.assign({}, base, { index: signatureSlots(role).length });
   }
   function applySignerImage(roleKey, signerId, dataUrl) {
-    const m = meta();
-    const signers = ensureSignersIn(m);
-    const list = signers[roleKey] || (signers[roleKey] = []);
-    let entry = list.find(function (item) { return item.id === signerId; });
-    if (!entry) {
-      entry = { id: signerId || newSignerId(), name: '', image: '' };
-      list.push(entry);
-    }
-    entry.image = dataUrl;
-    syncLegacySignatures();
+    CORE.applySignerImage(meta(), roleKey, signerId, dataUrl);
   }
   function clearSignerImage(roleKey, signerId) {
-    const m = meta();
-    const signers = ensureSignersIn(m);
-    const list = signers[roleKey] || [];
-    const index = list.findIndex(function (item) { return item.id === signerId; });
-    if (index < 0) return;
-    if (list[index].name) list[index].image = '';
-    else list.splice(index, 1);
-    if (!list.length) delete signers[roleKey];
-    syncLegacySignatures();
+    CORE.clearSignerImage(meta(), roleKey, signerId);
   }
   function signatureGroups() {
     return ROLES.map(function (role) {
@@ -404,7 +321,6 @@
   const state = { record: clone(BASE_RECORD), dirty: false, prevOpen: true };
   // 上次在本机保存的进度在脚本末尾通过 restoreSaved() 异步恢复（见“本机持久化”一节）
 
-  function rec() { return state.record; }
   function meta() { return state.record.meta; }
   function items() { return state.record.checklist_items; }
   function ncs() { return state.record.nc_records; }
@@ -435,22 +351,7 @@
   function ncDecision(nc) { return (nc.review && nc.review.decision) || 'pending'; }
   function ncStatusLabel(nc) { const d = ncDecision(nc); return d === 'accepted' ? '已关闭' : (d === 'rejected' ? '驳回重改' : '待整改'); }
   function ncStateClass(nc) { const d = ncDecision(nc); return d === 'accepted' ? 'state-accepted' : (d === 'rejected' ? 'state-rejected' : ''); }
-  function ncPrefix(recordId) {
-    const rid = String(recordId || '');
-    if (rid.indexOf('GCJL-') === 0) return rid.slice(5);
-    return rid.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'LOCAL';
-  }
-  function nextNcId() {
-    const prefix = ncPrefix(RECORD_ID);
-    const re = new RegExp('^NC-' + prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '-(\\d+)$');
-    let max = 0;
-    const used = new Set(ncs().map(function (nc) { return nc.nc_id; }));
-    used.forEach(function (id) { const m = re.exec(id || ''); if (m) max = Math.max(max, Number(m[1])); });
-    let seq = max + 1;
-    let candidate = 'NC-' + prefix + '-' + pad2(seq);
-    while (used.has(candidate)) { seq += 1; candidate = 'NC-' + prefix + '-' + pad2(seq); }
-    return candidate;
-  }
+  function nextNcId() { return CORE.nextNcId(RECORD_ID, ncs().map(function (nc) { return nc.nc_id; })); }
   function isUntouchedNc(nc) {
     if (!nc) return false;
     const rect = nc.rectification || {};
@@ -472,7 +373,7 @@
       const src = photoSrc(p);
       if (!src) return '';
       return '<div class="m-thumb">'
-        + '<img src="' + src + '" alt="现场照片 ' + (i + 1) + '" data-action="preview-photo" data-nc-id="' + esc(nc.nc_id) + '" data-photo-index="' + i + '" role="button" tabindex="0" aria-label="预览照片 ' + (i + 1) + '">'
+        + '<img src="' + esc(src) + '" alt="现场照片 ' + (i + 1) + '" data-action="preview-photo" data-nc-id="' + esc(nc.nc_id) + '" data-photo-index="' + i + '" role="button" tabindex="0" aria-label="预览照片 ' + (i + 1) + '">'
         + '<button type="button" data-action="remove-photo" data-nc-id="' + esc(nc.nc_id) + '" data-photo-index="' + i + '" aria-label="移除照片 ' + (i + 1) + '">' + icon('x', 12) + '</button>'
         + '</div>';
     }).join('') + '</div>' : '';
@@ -526,7 +427,7 @@
     const st = itemStatus(item);
     const label = statusLabel(st);
     const open = !collapsed[item.item_no];
-    let chips = '';
+    let chips;
     if (Number(item.max_score) <= 10) {
       chips = '<div class="m-score-chips" role="group" aria-label="检查项 ' + item.item_no + ' 大项分值，满分 ' + item.max_score + '">';
       for (let n = 0; n <= Number(item.max_score); n += 1) {
@@ -593,7 +494,7 @@
       const src = photoSrc(ph);
       if (!src) return '';
       return '<div class="m-thumb">'
-        + '<img src="' + src + '" alt="复查照片 ' + (i + 1) + '" data-action="prev-preview" data-prev-index="' + idx + '" data-photo-index="' + i + '" role="button" tabindex="0" aria-label="预览照片 ' + (i + 1) + '">'
+        + '<img src="' + esc(src) + '" alt="复查照片 ' + (i + 1) + '" data-action="prev-preview" data-prev-index="' + idx + '" data-photo-index="' + i + '" role="button" tabindex="0" aria-label="预览照片 ' + (i + 1) + '">'
         + '<button type="button" data-action="prev-remove-photo" data-prev-index="' + idx + '" data-photo-index="' + i + '" aria-label="移除照片 ' + (i + 1) + '">' + icon('x', 12) + '</button>'
         + '</div>';
     }).join('') + '</div>';
@@ -642,7 +543,7 @@
         return ''
           + '<div class="m-sign-entry">'
           + '  <button type="button" class="m-sign-preview" data-slot-role="' + entry.role + '" data-slot-id="' + esc(entry.id) + '" data-slot-index="' + entry.index + '" data-slot-name="' + esc(entry.name) + '" aria-label="重签 ' + esc(displayName) + '">'
-          + '    <img src="' + entry.image + '" alt="' + esc(displayName) + '的签名"><span>' + esc(displayName) + '</span>'
+          + '    <img src="' + esc(entry.image) + '" alt="' + esc(displayName) + '的签名"><span>' + esc(displayName) + '</span>'
           + '  </button>'
           + '  <button type="button" class="m-sign-remove" data-clear-role="' + entry.role + '" data-clear-id="' + esc(entry.id) + '" data-name="' + esc(entry.name) + '" aria-label="移除 ' + esc(displayName) + ' 的签名">' + icon('x', 11) + '</button>'
           + '</div>';
@@ -756,27 +657,6 @@
       return raw ? JSON.parse(raw) : null;
     } catch (e) { return null; }
   }
-  function cleanupStaleCopies() {
-    // 同一记录以前导出（GENERATED_AT 不同）留下的旧副本不会再被读取，删除以免白占存储空间
-    try {
-      for (let i = localStorage.length - 1; i >= 0; i -= 1) {
-        const key = localStorage.key(i);
-        if (key && key.indexOf(STORAGE_PREFIX) === 0 && key !== STORAGE_KEY) localStorage.removeItem(key);
-      }
-    } catch (e) { /* 存储不可用时忽略 */ }
-    openIdb().then(function (db) {
-      if (!db) return;
-      try {
-        const store = db.transaction(IDB_STORE, 'readwrite').objectStore(IDB_STORE);
-        const req = store.getAllKeys();
-        req.onsuccess = function () {
-          (req.result || []).forEach(function (key) {
-            if (typeof key === 'string' && key.indexOf(STORAGE_PREFIX) === 0 && key !== STORAGE_KEY) store.delete(key);
-          });
-        };
-      } catch (e) { /* 忽略 */ }
-    });
-  }
   function applySaved(saved) {
     if (!saved || !saved.record || !saved.record.meta || saved.record.meta.record_id !== RECORD_ID || !Array.isArray(saved.record.checklist_items)) return false;
     state.record = ensureShape(saved.record);
@@ -784,7 +664,7 @@
     return true;
   }
   function restoreSaved() {
-    cleanupStaleCopies();
+    // 不再自动清理其他 STORAGE_KEY 的离线草稿：不同任务或同一记录旧版 HTML 的未导出进度都必须保留。
     idbRead().then(function (fromIdb) {
       if (fromIdb) return { saved: fromIdb, migrated: false };
       const legacy = localRead();  // 旧版把整份记录存在 localStorage：读出来迁入 IndexedDB
@@ -1088,7 +968,9 @@
       const nc = findNcById(actionEl.getAttribute('data-nc-id'));
       const idx = Number(actionEl.getAttribute('data-photo-index'));
       if (!nc || !nc.photos_before[idx]) return;
+      const removedPhoto = nc.photos_before[idx];
       nc.photos_before.splice(idx, 1);
+      markPhotoRemoved(removedPhoto.id);
       syncSummary(item);
       touchAndSave(true);
       replaceItem(nc.linked_item_no);
@@ -1167,7 +1049,9 @@
       const pi = Number(actionEl.getAttribute('data-photo-index'));
       const p = prevNcs()[idx];
       if (!p || !p.onsite_review.photos[pi]) return;
+      const removedPrevPhoto = p.onsite_review.photos[pi];
       p.onsite_review.photos.splice(pi, 1);
+      markPhotoRemoved(removedPrevPhoto.id);
       touchAndSave(true);
       renderPrev();
       toast('已移除复查照片', 'info', 1800);
@@ -1465,7 +1349,8 @@
   }
   async function shareReturn() {
     try {
-      if (!lastReturnBlob) lastReturnBlob = new Blob([JSON.stringify(buildReturnRecord(), null, 2)], { type: 'application/json' });
+      // 每次分享都重新构建最新回传数据，绝不复用上一次导出/分享留下的旧 Blob。
+      lastReturnBlob = new Blob([JSON.stringify(buildReturnRecord(), null, 2)], { type: 'application/json' });
       const file = new File([lastReturnBlob], returnFilename(), { type: 'application/json' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({ files: [file], title: returnFilename(), text: 'SiteAudit 离线检查回传文件' });

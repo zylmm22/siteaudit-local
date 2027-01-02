@@ -578,243 +578,6 @@
         if (idx >= 0) item.photos.splice(idx, 1);
         this.markDirty();
       },
-      aiModeShort(key) { return SA.aiModeShort(key); },
-      itemExpiryLevel(item) { return SA.aiNoteLevel(item && item.ai_ocr_note); },
-      itemPhotoBusy(item, photo, mode) {
-        return this.aiBusy === SA.aiPhotoKey('item', item.item_no, photo.id, mode);
-      },
-      canConvertExpiry(item) {
-        return this.itemExpiryLevel(item) === 'expired' && this.itemStatus(item) !== 'fail';
-      },
-      requestConvertExpiry(item) {
-        const subs = item.sub_items || [];
-        if (!subs.length) return;
-        if (subs.length === 1) {
-          this.convertExpiryToNc(item, subs[0]);
-          return;
-        }
-        this.aiExpiryPicker = this.aiExpiryPicker === item.item_no ? null : item.item_no;
-      },
-      async convertExpiryToNc(item, sub) {
-        if (!sub || this.aiBatch.running) return;
-        if (this.dirty) {
-          const ok = await this.save(true);
-          if (!ok) return;
-        }
-        // save() 会整体替换 this.record，这里按序号重新定位对象
-        const targetItem = this.items.find((it) => it.item_no === item.item_no);
-        const targetSub = targetItem ? (targetItem.sub_items || []).find((s) => s.sub_id === sub.sub_id) : null;
-        if (!targetItem || !targetSub) return;
-        targetSub.status = 'fail';
-        this.autoScore(targetItem);
-        const nc = this.ensureNc(targetItem, targetSub);
-        const ncId = nc.nc_id;
-        nc.ai_ocr_note = targetItem.ai_ocr_note || nc.ai_ocr_note || '';
-        if (targetItem.ai_vision_note && !nc.ai_vision_note) nc.ai_vision_note = targetItem.ai_vision_note;
-        if (!Array.isArray(nc.photos_before)) nc.photos_before = [];
-        const existingIds = new Set(nc.photos_before.map((p) => p.id));
-        (targetItem.photos || []).forEach((p) => {
-          if (!existingIds.has(p.id)) nc.photos_before.push(SA.deepClone(p));
-        });
-        this.aiExpiryPicker = null;
-        this.markDirty();
-        const saved = await this.save(true);
-        if (!saved) return;
-        this.$root.toast(`已将子问题 ${sub.sub_id} 判为不符合并生成 ${ncId}，OCR 核验记录与现场照片已带入，可继续补充描述。`, 'success', 5200);
-        await this.$nextTick();
-        const el = document.querySelector(`[data-nc="${ncId}"]`);
-        if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      },
-      adoptItemAi(item, payload) {
-        const field = payload && payload.field;
-        const kind = payload && payload.kind;
-        const note = String(field === 'vision' ? (item.ai_vision_note || '') : (item.ai_ocr_note || '')).trim();
-        if (!note) return;
-        // “检查记录”是单行输入框：采纳时把多行备注压成一行，避免换行在输入框里被吞掉
-        const flatNote = note.replace(/\s*\r?\n+\s*/g, ' ');
-        const current = String(item.record_summary || '').trim();
-        if (kind === 'replace') {
-          if (current && current !== flatNote && !window.confirm('将用 AI 参考内容覆盖当前“检查记录”中的人工文字，是否继续？')) return;
-          item.record_summary = flatNote;
-        } else {
-          const merged = SA.aiAdoptText(current, flatNote, 'append');
-          if (merged === current) {
-            this.$root.toast('检查记录中已包含该内容，未重复追加。', 'info', 2400);
-            return;
-          }
-          item.record_summary = merged;
-        }
-        this.markDirty();
-        this.$root.toast('已填入检查记录，可继续人工微调后保存。', 'success', 2600);
-      },
-      toastAiResult(res) {
-        if (!res) return;
-        if (res.mode === 'ocr_verify') {
-          const status = res.analysis && res.analysis.expiry_status;
-          if (status === 'expired') {
-            this.$root.toast('AI 核验预警：识别到已过期日期，请核对原件，在参考区一键采纳或转为不符合。', 'warn', 5600);
-          } else if (status === 'near_expiry') {
-            this.$root.toast('临期提醒：识别到即将到期的日期，请核对参考区。', 'warn', 5200);
-          } else if (status === 'valid') {
-            this.$root.toast('效期核验通过：识别日期未早于检查日期，仍在有效期内。', 'success', 3600);
-          } else {
-            this.$root.toast('未识别到明确的有效期日期，请查看 OCR 原文并人工核对。', 'info', 4200);
-          }
-        } else if (res.mode === 'vision_defect') {
-          this.$root.toast('AI 隐患描述已生成，已放入只读参考区，请核对后一键采纳。', 'success', 3600);
-        } else {
-          const how = res.deep ? '视觉大模型深度转录' : 'OCR 快速转录';
-          this.$root.toast(`纸质记录已完成${how}，请核对后一键采纳。`, 'success', 3600);
-        }
-      },
-      applyAiResponse(res) {
-        if (!res || !res.record) return;
-        // 无论当前是否有未保存标记，都只把 AI 结果合并进当前内存记录，绝不整体替换，
-        // 避免覆盖识别期间人工编辑或其它端写入的内容。
-        if (!this.dirty) this.lastSavedAt = new Date().toISOString();
-        const server = res.record;
-        const target = res.target || {};
-        if (target.type === 'nc') {
-          const lnc = this.ncs.find((n) => n.nc_id === target.nc_id);
-          const snc = (server.nc_records || []).find((n) => n.nc_id === target.nc_id);
-          if (lnc && snc) {
-            lnc.ai_ocr_note = snc.ai_ocr_note || '';
-            lnc.ai_vision_note = snc.ai_vision_note || '';
-            const lphoto = [...(lnc.photos_before || []), ...((lnc.rectification && lnc.rectification.photos_after) || [])].find((p) => p.id === res.photo_id);
-            const sphoto = [...(snc.photos_before || []), ...((snc.rectification && snc.rectification.photos_after) || [])].find((p) => p.id === res.photo_id);
-            if (lphoto && sphoto) {
-              if (Array.isArray(sphoto.ai_modes)) lphoto.ai_modes = sphoto.ai_modes.slice();
-              if (sphoto.ai_updated_at) lphoto.ai_updated_at = sphoto.ai_updated_at;
-            }
-          }
-        } else if (target.type === 'item') {
-          const litem = this.items.find((it) => it.item_no === target.item_no);
-          const sitem = (server.checklist_items || []).find((it) => it.item_no === target.item_no);
-          if (litem && sitem) {
-            litem.ai_ocr_note = sitem.ai_ocr_note || '';
-            litem.ai_vision_note = sitem.ai_vision_note || '';
-            const lphoto = (litem.photos || []).find((p) => p.id === res.photo_id);
-            const sphoto = (sitem.photos || []).find((p) => p.id === res.photo_id);
-            if (lphoto && sphoto) {
-              if (Array.isArray(sphoto.ai_modes)) lphoto.ai_modes = sphoto.ai_modes.slice();
-              if (sphoto.ai_updated_at) lphoto.ai_updated_at = sphoto.ai_updated_at;
-            }
-          }
-        }
-      },
-      async analyzePhoto(opts) {
-        if (this.aiBusy || this.aiBatch.running) return { ok: false, error: '当前已有 AI 识别任务在进行中，请稍候。' };
-        if (this.dirty) {
-          const ok = await this.save(true);
-          if (!ok) return { ok: false, error: '保存检查记录失败，未执行 AI 识别。' };
-        }
-        const key = SA.aiPhotoKey(opts.targetType, opts.targetType === 'nc' ? opts.ncId : opts.itemNo, opts.photoId, opts.mode);
-        this.aiBusy = key;
-        try {
-          const res = await SA.API.analyzePhoto({
-            record_id: this.recordId,
-            target_type: opts.targetType,
-            nc_id: opts.targetType === 'nc' ? (opts.ncId || '') : '',
-            item_no: opts.targetType === 'item' ? opts.itemNo : null,
-            photo_id: opts.photoId,
-            mode: opts.mode || 'auto',
-            deep: !!opts.deep,
-          });
-          this.applyAiResponse(res);
-          this.toastAiResult(res);
-          return { ok: true, res };
-        } catch (e) {
-          this.$root.toast('AI 识别失败：' + (e.message || '未知错误'), 'error', 6500);
-          return { ok: false, error: e.message || 'AI 识别失败' };
-        } finally {
-          this.aiBusy = '';
-        }
-      },
-      isAiDeep(key) { return !!(this.aiDeep && this.aiDeep[key]); },
-      toggleAiDeep(key) {
-        this.aiDeep = Object.assign({}, this.aiDeep, { [key]: !this.aiDeep[key] });
-      },
-      runItemAi(item, photo, mode) {
-        return this.analyzePhoto({
-          targetType: 'item', itemNo: item.item_no, photoId: photo.id, mode,
-          deep: mode === 'record_transcribe' && this.isAiDeep('item:' + item.item_no),
-        });
-      },
-      runNcAi(ncId, photo, mode, deep) {
-        return this.analyzePhoto({ targetType: 'nc', ncId, photoId: photo.id, mode, deep: mode === 'record_transcribe' && !!deep });
-      },
-      /** 一键批量：严格逐张串行请求（后端全局锁二次保护显存），支持中断与失败重试 */
-      async startAiBatch(retryOnly) {
-        if (this.aiBatch.running || this.aiBusy) return;
-        if (this.dirty) {
-          const ok = await this.save(true);
-          if (!ok) return;
-        }
-        let list = SA.aiPendingPhotos(this.record);
-        if (retryOnly) {
-          const failedKeys = new Set((this.aiBatch.failed || []).map((f) => f.key));
-          list = list.filter((d) => failedKeys.has(d.key));
-          if (!list.length) {
-            this.$root.toast('没有可重试的失败照片（可能已手动识别完成）。', 'info', 3000);
-            return;
-          }
-        }
-        if (!list.length) {
-          this.$root.toast('没有待分析的现场照片。', 'info', 2800);
-          return;
-        }
-        this.aiAbort = false;
-        this.aiBatch = { running: true, total: list.length, done: 0, ok: 0, failed: [], current: null, aborted: false, finished: false };
-        let index = 0;
-        for (const entry of list) {
-          if (this.aiAbort || this._isUnmounted) { this.aiBatch.aborted = true; break; }
-          index += 1;
-          this.aiBatch.current = { index, total: list.length, label: entry.label, filename: entry.filename, mode: entry.mode };
-          const key = SA.aiPhotoKey(entry.targetType, entry.ownerKey, entry.photoId, entry.mode);
-          this.aiBusy = key;
-          try {
-            const res = await SA.API.analyzePhoto({
-              record_id: this.recordId,
-              target_type: entry.targetType,
-              nc_id: entry.ncId || '',
-              item_no: entry.itemNo !== null && entry.itemNo !== undefined ? entry.itemNo : null,
-              photo_id: entry.photoId,
-              mode: entry.mode,
-              deep: false,
-            });
-            this.applyAiResponse(res);
-            this.aiBatch.ok += 1;
-          } catch (e) {
-            this.aiBatch.failed.push({ key: entry.key, label: entry.label, filename: entry.filename, mode: entry.mode, modeLabel: SA.aiModeLabel(entry.mode), error: e.message || '识别失败' });
-          }
-          this.aiBatch.done = index;
-          this.aiBusy = '';
-          await this.$nextTick();
-        }
-        this.aiBusy = '';
-        this.aiBatch.running = false;
-        this.aiBatch.finished = true;
-        this.aiBatch.current = null;
-        const b = this.aiBatch;
-        if (this._isUnmounted) return;
-        if (b.aborted) {
-          this.$root.toast(`已中断批量识别：成功 ${b.ok} 张，失败 ${b.failed.length} 张，剩余 ${b.total - b.done} 张仍为待分析。`, 'warn', 5200);
-        } else if (b.failed.length) {
-          this.$root.toast(`批量识别完成：成功 ${b.ok} 张，失败 ${b.failed.length} 张，可点击“重试失败”。`, 'warn', 6000);
-        } else {
-          this.$root.toast(`批量识别完成：共 ${b.ok} 张照片全部成功。`, 'success', 4200);
-        }
-      },
-      cancelAiBatch() {
-        if (this.aiBatch.running) {
-          this.aiAbort = true;
-          this.aiBatch.aborted = true;
-        }
-      },
-      dismissAiBatch() {
-        if (this.aiBatch.running) return;
-        this.aiBatch = { running: false, total: 0, done: 0, ok: 0, failed: [], current: null, aborted: false, finished: false };
-      },
       // ------------------------------------------------------------ 签字
       signerSlots(s) {
         return SA.signedSigners(this.record.meta, s);
@@ -947,12 +710,15 @@
           this.receiptReport = { applied_count: res.applied_count || 0, applied_nc_ids: res.applied_nc_ids || [], files: filesReport };
           const okFiles = filesReport.filter((f) => f.ok).length;
           const errFiles = filesReport.filter((f) => !f.ok);
+          const lockedCount = filesReport.reduce((n, f) => n + ((f.skipped_locked && f.skipped_locked.length) || 0), 0);
           if (errFiles.length) {
             this.$root.toast(`已合并 ${res.applied_count || 0} 张 NC 的整改数据（${okFiles} 份成功，${errFiles.length} 份失败，详见页面导入报告）。`, 'warn', 6000);
           } else if (!res.applied_count) {
-            this.$root.toast('回执已解析，但没有可合并的整改数据（空白卡片或未知 NC 已跳过），未改动现有记录。', 'info', 4800);
+            this.$root.toast(lockedCount
+              ? `回执仅涉及已接受关闭的 NC（${lockedCount} 项），已锁定未改动现有记录。`
+              : '回执已解析，但没有可合并的整改数据（空白卡片或未知 NC 已跳过），未改动现有记录。', 'info', 5200);
           } else {
-            this.$root.toast(`已导入 ${okFiles} 份整改回执，更新 ${res.applied_count} 张 NC 的整改数据（其余部门与主表数据保持不变）。`, 'success', 4600);
+            this.$root.toast(`已导入 ${okFiles} 份整改回执，更新 ${res.applied_count} 张 NC 的整改数据${lockedCount ? `；${lockedCount} 项已接受关闭的 NC 已锁定未改动` : ''}。`, 'success', lockedCount ? 5600 : 4600);
           }
           if (res.applied_count) this.reviewMode = true;
         } catch (e) {
@@ -962,14 +728,32 @@
         }
       },
       async onReviewDecided(payload) {
+        const recordRef = this.record;
+        const previous = (payload && payload.previous) || null;
+        // 已归档任务被驳回/撤回时自动重开为“已完成”；后端仍强制校验 closed => 全部 accepted。
+        const reopened = !!(this.record && this.record.meta && this.record.meta.status === 'closed' && payload.decision !== 'accepted');
+        if (reopened) this.record.meta.status = 'completed';
         const ok = await this.save(true);
-        if (!ok) return;
+        if (!ok) {
+          // 仅当记录对象未被 409 重载替换时回滚内存中的评审结论，避免界面显示未落盘的“已关闭”。
+          if (this.record === recordRef && previous) {
+            const nc = this.ncs.find((n) => n.nc_id === payload.ncId);
+            if (nc && nc.review) {
+              nc.review.decision = previous.decision;
+              nc.review.close_date = previous.closeDate || '';
+            }
+            if (this.record.meta && previous.status) this.record.meta.status = previous.status;
+            this.dirty = true;
+            this.$root.toast('保存失败，评审结论已恢复为保存前状态，请重试。', 'error', 5600);
+          }
+          return;
+        }
         if (payload.decision === 'accepted') {
           this.$root.toast(`已接受并关闭 ${payload.ncId}，关闭日期 ${payload.closeDate || SA.todayISO()} 已记录并保存。`, 'success', 3400);
         } else if (payload.decision === 'rejected') {
-          this.$root.toast(`已驳回 ${payload.ncId}，驳回意见已保存；再次生成整改分发包时只打包待评审 / 被驳回的 NC。`, 'warn', 4800);
+          this.$root.toast(`已驳回 ${payload.ncId}，驳回意见已保存；再次生成整改分发包时只打包待评审 / 被驳回的 NC。${reopened ? '主任务已自动重开为“已完成”。' : ''}`, 'warn', 5200);
         } else {
-          this.$root.toast(`已将 ${payload.ncId} 重置为待评审并保存。`, 'info', 3000);
+          this.$root.toast(`已将 ${payload.ncId} 重置为待评审并保存。${reopened ? '主任务已自动重开为“已完成”。' : ''}`, 'info', 3600);
         }
       },
       async closeRecord() {
@@ -982,10 +766,18 @@
           const ok = await this.save(true);
           if (!ok) return;
         }
+        const recordRef = this.record;
+        const previousStatus = this.record.meta.status;
         this.record.meta.status = 'closed';
         this.markDirty();
         const ok = await this.save(true);
-        if (ok) this.$root.toast('主任务已标记为已闭环（已归档），可导出最终 Word / PDF 归档。', 'success', 4200);
+        if (ok) {
+          this.$root.toast('主任务已标记为已闭环（已归档），可导出最终 Word / PDF 归档。', 'success', 4200);
+        } else if (this.record === recordRef) {
+          this.record.meta.status = previousStatus;
+          this.dirty = true;
+          this.$root.toast('归档状态保存失败，已恢复为保存前状态，请重试。', 'error', 5600);
+        }
       },
       // ------------------------------------------------------------ 导出 / 删除
       async exportRecord(fmt) {
@@ -1010,418 +802,6 @@
         } finally {
           this.exporting = '';
         }
-      },
-      async openMobileLink() {
-        if (this.mobileLinkBusy) return;
-        if (this.dirty) {
-          const ok = await this.save(true);
-          if (!ok) return;
-        }
-        this.stopMobileWatch();
-        this.mobileLinkBusy = true;
-        this.mobileLink = null;
-        this.mobileModal = true;
-        this.mobileTab = 'lan';
-        this.offlineBusy = false;
-        this.wifiPassword = '';
-        this.wifiQrText = '';
-        this.wifiQrError = '';
-        this.loadWifiInfo();
-        this.mobileMode = 'auto';
-        this.mobileRefreshing = false;
-        this.mobileLastAt = '';
-        this.mobileNotice = '';
-        this.mobileOverrideNotified = false;
-        this.mobilePollError = '';
-        this.mobileManualOpen = false;
-        this.mobileManualError = '';
-        this.mobileManualBusy = false;
-        this.mobileChoiceKey = '';
-        try {
-          // 每次打开弹窗都重新探测当前网络环境（不缓存、不读取写死的 IP）
-          const data = await SA.API.getMobileLink(this.recordId);
-          if (!this.mobileModal) return;
-          this.mobileLink = data;
-          this.mobileChoiceKey = data.selected_key || '';
-          this.mobileLastAt = data.detected_at || new Date().toISOString();
-          if (data.ignored_override) {
-            this.mobileNotice = `已忽略过期的固定地址 ${data.ignored_override}（当前网络未检测到），已按当前网络自动生成链接。`;
-            this.mobileOverrideNotified = true;
-          }
-          this.mobileLinkBusy = false;
-          await this.$nextTick();
-          if (this.mobileModal) this.renderMobileQr(this.activeMobileUrl || data.url);
-          this.startMobileWatch();
-        } catch (e) {
-          this.mobileModal = false;
-          this.$root.toast('获取手机入口失败：' + (e.message || '未知错误'), 'error', 5000);
-        } finally {
-          this.mobileLinkBusy = false;
-        }
-      },
-      mobileChoiceText(choice) {
-        if (!choice) return '';
-        return `${choice.ip} · ${String(choice.scheme || '').toUpperCase()} :${choice.port}`;
-      },
-      /** 将后端最新探测结果应用到弹窗，保留用户仍可用的选择；返回需要重绘二维码的新 URL（未变化返回空串） */
-      applyMobileData(data, opts) {
-        const o = opts || {};
-        const prevLink = this.mobileLink;
-        const prevKey = this.mobileChoiceKey;
-        const prevUrl = prevLink ? this.activeMobileUrl : '';
-        this.mobileLink = data;
-        this.mobileLastAt = data.detected_at || new Date().toISOString();
-        this.mobilePollError = '';
-        if (o.initial) {
-          this.mobileChoiceKey = data.selected_key || '';
-          this.mobileMode = data.is_manual ? 'manual' : 'auto';
-          return '';
-        }
-        const choices = data.choices || [];
-        const stillThere = !!(prevKey && choices.some((c) => c.key === prevKey));
-        const targetKey = stillThere ? prevKey : (data.selected_key || (choices[0] && choices[0].key) || '');
-        this.mobileChoiceKey = targetKey;
-        const nextUrl = this.activeMobileUrl;
-        let notice = '';
-        if (prevKey && !stillThere) {
-          const oldChoice = prevLink ? (prevLink.choices || []).find((c) => c.key === prevKey) : null;
-          const newChoice = choices.find((c) => c.key === targetKey);
-          notice = `网络环境已变化：原地址 ${oldChoice ? this.mobileChoiceText(oldChoice) : prevKey} 已不可用，已自动切换到 ${this.mobileChoiceText(newChoice)}。`;
-        } else if (data.ignored_override && !this.mobileOverrideNotified) {
-          notice = `已忽略过期的固定地址 ${data.ignored_override}（当前网络未检测到），已按当前网络自动生成链接。`;
-          this.mobileOverrideNotified = true;
-        } else if (prevLink && prevLink.recommended_key && data.recommended_key && prevLink.recommended_key !== data.recommended_key) {
-          notice = '检测到当前网络环境变化，可用地址列表已更新。';
-        }
-        if (notice) this.mobileNotice = notice;
-        return nextUrl !== prevUrl ? nextUrl : '';
-      },
-      /** 自动模式下的网络检测：定时轮询 / 点击重新检测 / 窗口回到前台 */
-      async refreshMobileLink(opts) {
-        const o = opts || {};
-        if (!this.mobileModal || this.mobileMode !== 'auto') return;
-        if (this._mobileRefreshInFlight) return;
-        this._mobileRefreshInFlight = true;
-        if (!o.silent) {
-          this.mobileRefreshing = true;
-          this.mobileNotice = '';
-        }
-        try {
-          const data = await SA.API.getMobileLink(this.recordId, { _t: Date.now() });
-          if (!this.mobileModal || this.mobileMode !== 'auto') return;
-          const changedUrl = this.applyMobileData(data, {});
-          if (changedUrl) {
-            await this.$nextTick();
-            if (this.mobileModal) this.renderMobileQr(changedUrl);
-          }
-        } catch (e) {
-          if (this.mobileModal && this.mobileMode === 'auto') {
-            this.mobilePollError = '网络状态检测失败：' + (e.message || '未知错误') + '，将自动重试…';
-          }
-        } finally {
-          this._mobileRefreshInFlight = false;
-          this.mobileRefreshing = false;
-        }
-      },
-      /** 顶部“重新检测”：自动模式下立即重新探测；手动模式下切回自动检测 */
-      redetectMobile() {
-        if (this.mobileRefreshing || this.mobileManualBusy) return;
-        if (this.mobileMode === 'manual') this.restoreAutoMobile();
-        else this.refreshMobileLink();
-      },
-      startMobileWatch() {
-        this.stopMobileWatch();
-        this._mobileTimer = setInterval(() => {
-          if (this.mobileModal && this.mobileMode === 'auto' && !document.hidden) this.refreshMobileLink({ silent: true });
-        }, 3000);
-        this._mobileOnFocus = () => {
-          if (!document.hidden) this.refreshMobileLink({ silent: true });
-        };
-        this._mobileOnOnline = () => this.refreshMobileLink({ silent: true });
-        window.addEventListener('focus', this._mobileOnFocus);
-        document.addEventListener('visibilitychange', this._mobileOnFocus);
-        window.addEventListener('online', this._mobileOnOnline);
-      },
-      stopMobileWatch() {
-        if (this._mobileTimer) {
-          clearInterval(this._mobileTimer);
-          this._mobileTimer = null;
-        }
-        if (this._mobileOnFocus) {
-          window.removeEventListener('focus', this._mobileOnFocus);
-          document.removeEventListener('visibilitychange', this._mobileOnFocus);
-          this._mobileOnFocus = null;
-        }
-        if (this._mobileOnOnline) {
-          window.removeEventListener('online', this._mobileOnOnline);
-          this._mobileOnOnline = null;
-        }
-      },
-      applyMobileChoice(event) {
-        if (event && event.target) this.mobileChoiceKey = event.target.value;
-        this.mobileManualError = '';
-        this.mobileNotice = '';
-        this.mobilePollError = '';
-        this.$nextTick(() => {
-          if (this.mobileModal && this.activeMobileUrl) this.renderMobileQr(this.activeMobileUrl);
-        });
-      },
-      toggleMobileManual() {
-        this.mobileManualOpen = !this.mobileManualOpen;
-        this.mobileManualError = '';
-        if (this.mobileManualOpen) {
-          const m = this.mobileLink;
-          if (!m) return;
-          const c = this.activeMobileChoice;
-          if (!this.mobileManualHost) this.mobileManualHost = (c && c.ip) || '';
-          const scheme = (c && c.scheme) || (m.https_enabled ? 'https' : 'http');
-          this.mobileManualScheme = scheme;
-          this.mobileManualPort = String((c && c.port) || (scheme === 'https' ? m.https_port : m.http_port) || '');
-        }
-      },
-      onManualSchemeChange() {
-        const m = this.mobileLink;
-        if (!m) return;
-        this.mobileManualPort = String((this.mobileManualScheme === 'https' ? m.https_port : m.http_port) || '');
-        this.mobileManualError = '';
-      },
-      /** 手动创建：按填写的 IP/主机名 + 协议 + 端口实时生成链接与二维码（不写死、不持久化） */
-      async applyManualMobile() {
-        if (this.mobileManualBusy) return;
-        this.mobileManualError = '';
-        let host = String(this.mobileManualHost || '').trim();
-        if (!host) {
-          this.mobileManualError = '请输入电脑的 IP 地址或主机名，例如 192.168.1.100。';
-          return;
-        }
-        let scheme = this.mobileManualScheme === 'http' ? 'http' : 'https';
-        let port = String(this.mobileManualPort === null || this.mobileManualPort === undefined ? '' : this.mobileManualPort).trim();
-        if (/^https?:\/\//i.test(host)) {
-          try {
-            const u = new URL(host);
-            scheme = u.protocol === 'http:' ? 'http' : 'https';
-            host = u.hostname || '';
-            if (u.port) port = u.port;
-          } catch (e) {
-            this.mobileManualError = '地址格式不正确，请检查后重试。';
-            return;
-          }
-        }
-        if (!host) {
-          this.mobileManualError = '请输入电脑的 IP 地址或主机名，例如 192.168.1.100。';
-          return;
-        }
-        if (port && !/^\d+$/.test(port)) {
-          this.mobileManualError = '端口需为 1~65535 的整数。';
-          return;
-        }
-        if (port && (Number(port) < 1 || Number(port) > 65535)) {
-          this.mobileManualError = '端口需为 1~65535 的整数。';
-          return;
-        }
-        if (scheme === 'https' && this.mobileLink && !this.mobileLink.https_enabled) {
-          this.mobileManualError = '当前服务未启用 HTTPS，请将协议切换为 HTTP。';
-          return;
-        }
-        this.mobileManualBusy = true;
-        try {
-          const params = { host, scheme };
-          if (port) params.port = port;
-          const data = await SA.API.getMobileLink(this.recordId, params);
-          if (!this.mobileModal) return;
-          this.mobileLink = data;
-          this.mobileChoiceKey = data.selected_key || '';
-          this.mobileMode = 'manual';
-          this.mobileLastAt = data.detected_at || new Date().toISOString();
-          this.mobileNotice = '';
-          this.mobilePollError = '';
-          const url = this.activeMobileUrl;
-          await this.$nextTick();
-          if (this.mobileModal) this.renderMobileQr(url);
-        } catch (e) {
-          this.mobileManualError = e.message || '生成二维码失败，请检查地址后重试。';
-        } finally {
-          this.mobileManualBusy = false;
-        }
-      },
-      async restoreAutoMobile() {
-        if (this.mobileRefreshing || this.mobileManualBusy) return;
-        this.mobileMode = 'auto';
-        this.mobileManualError = '';
-        this.mobileManualOpen = false;
-        this.mobileRefreshing = true;
-        this.mobilePollError = '';
-        try {
-          const data = await SA.API.getMobileLink(this.recordId);
-          if (!this.mobileModal) return;
-          this.mobileLink = data;
-          this.mobileChoiceKey = data.selected_key || '';
-          this.mobileLastAt = data.detected_at || new Date().toISOString();
-          this.mobileNotice = '已恢复自动检测，当前使用实时探测到的最优地址。';
-          await this.$nextTick();
-          if (this.mobileModal) this.renderMobileQr(this.activeMobileUrl || data.url);
-        } catch (e) {
-          this.mobileMode = 'manual';
-          this.mobilePollError = '恢复自动检测失败：' + (e.message || '未知错误');
-        } finally {
-          this.mobileRefreshing = false;
-        }
-      },
-      async loadWifiInfo() {
-        if (this.wifiInfoBusy || typeof SA.API.getWifiInfo !== 'function') return;
-        this.wifiInfoBusy = true;
-        try {
-          const info = await SA.API.getWifiInfo();
-          this.wifiInfo = info || null;
-          if (info && info.ssid && !this.wifiSsid) this.wifiSsid = info.ssid;
-        } catch (e) {
-          this.wifiInfo = null;
-        } finally {
-          this.wifiInfoBusy = false;
-        }
-      },
-      buildWifiQr() {
-        const ssid = String(this.wifiSsid || '').trim();
-        const security = this.wifiSecurity === 'WEP' || this.wifiSecurity === 'nopass' ? this.wifiSecurity : 'WPA';
-        if (!ssid) {
-          this.wifiQrError = '请输入 Wi-Fi 名称（SSID），或先在电脑上连接该 Wi-Fi。';
-          this.wifiQrText = '';
-          return;
-        }
-        if (security !== 'nopass' && !this.wifiPassword) {
-          this.wifiQrError = '请输入 Wi-Fi 密码；开放热点请把加密方式改为“无密码”。';
-          this.wifiQrText = '';
-          return;
-        }
-        const escWifi = (v) => String(v == null ? '' : v).replace(/([\\;,":])/g, '\\$1');
-        const payload = security === 'nopass'
-          ? `WIFI:T:nopass;S:${escWifi(ssid)};;`
-          : `WIFI:T:${security};S:${escWifi(ssid)};P:${escWifi(this.wifiPassword)};H:false;;`;
-        this.wifiQrError = '';
-        this.wifiQrText = payload;
-        this.$nextTick(() => this.renderWifiQr(payload));
-      },
-      renderWifiQr(text) {
-        const box = this.$refs.wifiQrBox;
-        if (!box) return;
-        box.innerHTML = '';
-        if (typeof window.QRCode !== 'function') {
-          box.textContent = '二维码库未加载';
-          return;
-        }
-        try {
-          new window.QRCode(box, {
-            text: text,
-            width: 156,
-            height: 156,
-            colorDark: '#1b1b1b',
-            colorLight: '#ffffff',
-            correctLevel: window.QRCode.CorrectLevel ? window.QRCode.CorrectLevel.M : 1,
-          });
-        } catch (e) {
-          box.textContent = 'Wi-Fi 二维码生成失败';
-        }
-      },
-      renderMobileQr(text) {
-        const box = this.$refs.qrBox;
-        if (!box) return;
-        box.innerHTML = '';
-        if (typeof window.QRCode !== 'function') {
-          box.textContent = '二维码库未加载';
-          return;
-        }
-        try {
-          new window.QRCode(box, {
-            text: text,
-            width: 196,
-            height: 196,
-            colorDark: '#1b1b1b',
-            colorLight: '#ffffff',
-            correctLevel: window.QRCode.CorrectLevel ? window.QRCode.CorrectLevel.M : 1,
-          });
-        } catch (e) {
-          box.textContent = '二维码生成失败，请复制链接';
-        }
-      },
-      switchMobileTab(tab) {
-        if (tab === this.mobileTab) return;
-        this.mobileTab = tab === 'offline' ? 'offline' : 'lan';
-        if (this.mobileTab === 'offline') {
-          this.stopMobileWatch();
-        } else if (this.mobileModal && this.mobileLink) {
-          this.startMobileWatch();
-          this.$nextTick(() => { if (this.mobileModal && this.mobileTab === 'lan') this.renderMobileQr(this.activeMobileUrl || this.mobileLink.url); });
-        }
-      },
-      async downloadOfflineTask() {
-        if (this.offlineBusy) return;
-        if (typeof SA.API.downloadOfflineTask !== 'function') {
-          this.$root.toast('页面脚本版本过旧（api.js 仍是旧缓存）：请按 Ctrl+F5 强制刷新页面；如仍失败，请关闭并重新运行 start.bat 后重试。', 'error', 7000);
-          return;
-        }
-        if (this.dirty) {
-          const ok = await this.save(true);
-          if (!ok) return;
-        }
-        this.offlineBusy = true;
-        try {
-          const res = await SA.API.downloadOfflineTask(this.recordId);
-          SA.triggerDownload(res.blob, res.filename);
-          this.$root.toast(`离线检查任务已生成：${res.filename}。可直接通过微信发送给不在电脑身边的检查员，对方完成后把回传文件发回，在工作台“导入手机数据包”合并。`, 'success', 5600);
-        } catch (e) {
-          const raw = (e && e.message) ? e.message : '未知错误';
-          const hint = /404|not found/i.test(raw)
-            ? '当前运行的服务尚未加载离线任务接口，请关闭并重新运行 start.bat，再按 Ctrl+F5 强制刷新后重试。'
-            : raw;
-          this.$root.toast('生成离线任务失败：' + hint, 'error', 6500);
-        } finally {
-          this.offlineBusy = false;
-        }
-      },
-      closeMobileModal() {
-        this.stopMobileWatch();
-        this.mobileModal = false;
-        this.mobileTab = 'lan';
-        this.offlineBusy = false;
-        this.wifiPassword = '';
-        this.wifiQrText = '';
-        this.wifiQrError = '';
-        this.mobileLink = null;
-        this.mobileChoiceKey = '';
-        this.mobileMode = 'auto';
-        this.mobileRefreshing = false;
-        this.mobileNotice = '';
-        this.mobileOverrideNotified = false;
-        this.mobilePollError = '';
-        this.mobileManualOpen = false;
-        this.mobileManualError = '';
-        this.mobileManualBusy = false;
-      },
-      copyMobileLink(text) {
-        if (!text) return;
-        if (navigator.clipboard && window.isSecureContext) {
-          navigator.clipboard.writeText(text).then(
-            () => this.$root.toast('手机入口链接已复制。', 'success', 2200),
-            () => this.fallbackCopy(text)
-          );
-        } else {
-          this.fallbackCopy(text);
-        }
-      },
-      fallbackCopy(text) {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        try {
-          document.execCommand('copy');
-          this.$root.toast('手机入口链接已复制。', 'success', 2200);
-        } catch (e) {
-          this.$root.toast('复制失败，请手动选择链接复制。', 'warn');
-        }
-        document.body.removeChild(ta);
       },
       async deleteRecord() {
         const ok = window.confirm(`确定删除检查记录 ${this.recordId} 吗？\n记录 JSON 与已上传照片将一并从本机移除，且无法恢复。`);
@@ -1533,7 +913,7 @@
             <ul>
               <li v-for="(f, i) in receiptReport.files" :key="i" :class="{ 'is-error': !f.ok }">
                 <span class="rr-file">{{ f.filename }}</span>
-                <template v-if="f.ok"><span><span aria-hidden="true">✓ </span>合并 {{ f.applied_nc_ids.length }} 项<span v-if="f.applied_nc_ids.length">（{{ f.applied_nc_ids.join('、') }}）</span><span v-if="f.skipped_empty.length">；跳过空白 {{ f.skipped_empty.length }} 项</span><span v-if="f.skipped_unknown.length">；忽略未知 NC {{ f.skipped_unknown.length }} 项</span></span></template>
+                <template v-if="f.ok"><span><span aria-hidden="true">✓ </span>合并 {{ f.applied_nc_ids.length }} 项<span v-if="f.applied_nc_ids.length">（{{ f.applied_nc_ids.join('、') }}）</span><span v-if="f.skipped_empty.length">；跳过空白 {{ f.skipped_empty.length }} 项</span><span v-if="f.skipped_unknown.length">；忽略未知 NC {{ f.skipped_unknown.length }} 项</span><span v-if="f.skipped_locked && f.skipped_locked.length">；{{ f.skipped_locked.length }} 项已接受关闭已锁定</span></span></template>
                 <span v-else class="rr-err"><span aria-hidden="true">✗ </span>{{ f.error }}</span>
               </li>
             </ul>

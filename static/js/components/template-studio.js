@@ -217,6 +217,7 @@
         this.saving = true;
         try {
           const payload = {
+            revision: d.revision === undefined || d.revision === null ? 0 : Number(d.revision),
             name: String(d.name).trim(),
             template_name: String(d.template_name || '').trim(),
             title_template: String(d.title_template || '').trim(),
@@ -246,8 +247,13 @@
           await this.load();
           this.$root.toast(`模板“${saved.name}”已保存：${saved.item_count} 项 / ${saved.sub_count} 个子问题 / 满分 ${saved.max_total_score} 分。`, 'success');
         } catch (err) {
-          this.editorError = err.message || '保存失败';
-          this.$root.toast('保存失败：' + this.editorError, 'error');
+          if (err && err.status === 409) {
+            this.editorError = (err.message || '模板已被其他窗口更新。') + ' 请关闭编辑后重新打开最新模板，或另存为新模板。';
+            this.$root.toast(this.editorError, 'error', 6500);
+          } else {
+            this.editorError = err.message || '保存失败';
+            this.$root.toast('保存失败：' + this.editorError, 'error');
+          }
         } finally {
           this.saving = false;
         }

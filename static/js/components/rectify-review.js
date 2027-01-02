@@ -43,6 +43,10 @@
       selected() {
         return this.ncs.find((nc) => nc.nc_id === this.selectedId) || this.ncs[0] || null;
       },
+      selectedReview() {
+        const nc = this.selected;
+        return (nc && nc.review) || { decision: 'pending', comment: '', close_date: '' };
+      },
       beforePhotos() { return (this.selected && this.selected.photos_before) || []; },
       afterPhotos() {
         const rect = this.selected && this.selected.rectification;
@@ -56,6 +60,12 @@
         immediate: true,
         handler(list) {
           if (!Array.isArray(list) || !list.length) { this.selectedId = ''; return; }
+          // 旧记录/外部导入的 NC 可能缺少 review 字段：渲染前统一补齐，避免 v-model 读取 undefined.comment 崩溃。
+          list.forEach((nc) => {
+            if (nc && (!nc.review || typeof nc.review !== 'object')) {
+              nc.review = { decision: 'pending', comment: '', close_date: '' };
+            }
+          });
           if (!list.some((nc) => nc.nc_id === this.selectedId)) this.selectedId = this.pickDefault(list);
         },
       },
@@ -108,7 +118,7 @@
         const days = Math.round((b - a) / 86400000);
         return days > 0 ? '（已超期 ' + days + ' 天）' : '（已超期）';
       },
-      isImageSig(sig) { return typeof sig === 'string' && sig.indexOf('data:' + 'image/') === 0; },
+      isImageSig(sig) { return typeof sig === 'string' && /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(sig); },
       openCompareByBefore(index) {
         const before = this.beforePhotos[index] || null;
         const after = this.afterPhotos[index] || this.afterPhotos[0] || null;
@@ -121,17 +131,25 @@
       },
       closeCompare() { this.compare = { open: false, before: null, after: null, zoomed: false }; },
       toggleZoom() { if (this.compare.open) this.compare.zoomed = !this.compare.zoomed; },
+      snapshotDecision(nc) {
+        if (!nc.review || typeof nc.review !== 'object') nc.review = { decision: 'pending', comment: '', close_date: '' };
+        return {
+          decision: nc.review.decision || 'pending',
+          closeDate: nc.review.close_date || '',
+          status: (this.record && this.record.meta && this.record.meta.status) || 'draft',
+        };
+      },
       accept(nc) {
         if (this.busy || !nc) return;
-        if (!nc.review) nc.review = { decision: 'pending', comment: '', close_date: '' };
+        const previous = this.snapshotDecision(nc);
         nc.review.decision = 'accepted';
         nc.review.close_date = SA.todayISO();
         this.$emit('dirty');
-        this.$emit('decided', { ncId: nc.nc_id, decision: 'accepted', closeDate: nc.review.close_date });
+        this.$emit('decided', { ncId: nc.nc_id, decision: 'accepted', closeDate: nc.review.close_date, previous });
       },
       reject(nc) {
         if (this.busy || !nc) return;
-        if (!nc.review) nc.review = { decision: 'pending', comment: '', close_date: '' };
+        const previous = this.snapshotDecision(nc);
         const comment = String(nc.review.comment || '').trim();
         if (!comment) {
           if (this.$root && this.$root.toast) this.$root.toast('驳回重改前请先填写评审意见（驳回原因），便于责任部门针对性整改。', 'warn', 4200);
@@ -140,14 +158,15 @@
         nc.review.decision = 'rejected';
         nc.review.close_date = '';
         this.$emit('dirty');
-        this.$emit('decided', { ncId: nc.nc_id, decision: 'rejected' });
+        this.$emit('decided', { ncId: nc.nc_id, decision: 'rejected', previous });
       },
       resetDecision(nc) {
-        if (this.busy || !nc || !nc.review) return;
+        if (this.busy || !nc) return;
+        const previous = this.snapshotDecision(nc);
         nc.review.decision = 'pending';
         nc.review.close_date = '';
         this.$emit('dirty');
-        this.$emit('decided', { ncId: nc.nc_id, decision: 'pending' });
+        this.$emit('decided', { ncId: nc.nc_id, decision: 'pending', previous });
       },
       onCommentInput() { this.$emit('dirty'); },
       requestGenerate() { if (!this.busy) this.$emit('generate'); },
@@ -319,7 +338,7 @@
                 </div>
               </div>
               <label class="field-label" for="reviewComment">评审意见 <small v-if="selected.review && selected.review.decision === 'rejected'">（可修改后再次驳回；驳回重改必须填写原因）</small></label>
-              <textarea id="reviewComment" class="textarea review-comment" rows="3" v-model="selected.review.comment" :disabled="busy" @input="onCommentInput" placeholder="接受关闭的理由（如：现场验证整改有效，同意关闭），或驳回重改的具体意见…"></textarea>
+              <textarea id="reviewComment" class="textarea review-comment" rows="3" v-model="selectedReview.comment" :disabled="busy" @input="onCommentInput" placeholder="接受关闭的理由（如：现场验证整改有效，同意关闭），或驳回重改的具体意见…"></textarea>
               <div class="rdb-actions">
                 <button type="button" class="btn review-accept-btn" :disabled="busy || (selected.review && selected.review.decision === 'accepted')" @click="accept(selected)">
                   <sa-icon name="check" :size="16"/>{{ selected.review && selected.review.decision === 'accepted' ? '已接受并关闭' : '接受并关闭' }}

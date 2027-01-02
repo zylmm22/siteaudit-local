@@ -53,7 +53,7 @@ from PIL import Image
 from config import ALLOWED_IMAGE_FORMATS, MAX_PHOTO_UPLOAD
 from services.domain import normalize_record
 from services.errors import ParseError, ServiceError, ValidationError
-from services.storage import Storage, decode_data_url
+from services.storage import Storage, validate_signature_data_url
 
 RECEIPT_FORMAT = "siteaudit-rectify-v1"
 RECEIPT_XML_ROOT = "SiteAuditRectifyReceipt"
@@ -260,7 +260,7 @@ def _validate_signature(resp_sign: str) -> None:
     if not resp_sign.startswith("data:" + "image/"):
         raise ValidationError("责任人电子签名格式不正确：应为图片 data URL 或文字确认信息。")
     try:
-        decode_data_url(resp_sign)
+        validate_signature_data_url(resp_sign)
     except ValidationError as exc:
         raise ValidationError(f"责任人电子签名无效：{exc.message}") from exc
 
@@ -279,6 +279,8 @@ def _merge_receipts_locked(storage: Storage, record_id: str, files: list[tuple[s
     若所有文件均解析失败，抛出 422 ValidationError（code=receipt_import_failed）。
     """
     record = storage.get_record(record_id)
+    if str((record.get("meta") or {}).get("status") or "") == "closed":
+        raise ValidationError("记录已归档（closed），不能再合并整改回执；如需继续整改请先在评审台重开任务。", "record_closed")
     work = copy.deepcopy(record)
     nc_index: dict[str, dict] = {}
     for nc in work.get("nc_records") or []:
@@ -299,6 +301,7 @@ def _merge_receipts_locked(storage: Storage, record_id: str, files: list[tuple[s
             "applied_nc_ids": [],
             "skipped_empty": [],
             "skipped_unknown": [],
+            "skipped_locked": [],
             "error": "",
             "code": "",
         }
@@ -315,6 +318,10 @@ def _merge_receipts_locked(storage: Storage, record_id: str, files: list[tuple[s
                 nc_id = entry["nc_id"]
                 if nc_id not in nc_index:
                     result["skipped_unknown"].append(nc_id)
+                    continue
+                if str(((nc_index[nc_id].get("review") or {}).get("decision") or "pending")) == "accepted":
+                    # 已接受关闭的 NC 证据已锁定：迟到的/重放的回执不得静默改写已归档结论。
+                    result["skipped_locked"].append(nc_id)
                     continue
                 if not _entry_has_content(entry):
                     # 空白卡片：多部门共用一份 HTML 时绝不覆盖主控台已有整改数据
