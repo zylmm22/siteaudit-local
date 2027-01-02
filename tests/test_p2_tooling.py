@@ -51,21 +51,22 @@ def test_ci_result_gate_detects_pass_drop_and_skip_growth(tmp_path):
     script = ROOT / "scripts" / "check_test_results.py"
     xml = tmp_path / "result.xml"
     _write_junit(xml, tests=10, failures=0, errors=0, skipped=2)
-    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    # 复现 GitHub Actions windows-latest 的 cp1252 控制台：脚本运行时输出必须编码安全。
+    env = dict(os.environ, PYTHONIOENCODING="cp1252")
     def run_gate(min_passed: str, max_skipped: str):
         return subprocess.run(
             [sys.executable, str(script), str(xml), "--min-passed", min_passed, "--max-skipped", max_skipped],
             capture_output=True, text=True, encoding="utf-8", env=env,
         )
     ok = run_gate("8", "2")
-    assert ok.returncode == 0 and "[OK]" in ok.stdout
+    assert ok.returncode == 0 and "[OK]" in ok.stdout and "UnicodeEncodeError" not in (ok.stderr or "")
     drop = run_gate("9", "2")
-    assert drop.returncode == 1 and "低于基线" in drop.stdout
+    assert drop.returncode == 1 and "below baseline" in drop.stdout and "UnicodeEncodeError" not in (drop.stderr or "")
     skipped = run_gate("8", "1")
-    assert skipped.returncode == 1 and "超过基线" in skipped.stdout
+    assert skipped.returncode == 1 and "exceeds baseline" in skipped.stdout
     _write_junit(xml, tests=10, failures=1, errors=0, skipped=2)
     failed = run_gate("7", "2")
-    assert failed.returncode == 1 and "失败或错误" in failed.stdout
+    assert failed.returncode == 1 and "failing or errored" in failed.stdout
 
 
 def test_dependencies_are_pinned_and_lock_is_complete():
