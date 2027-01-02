@@ -131,26 +131,17 @@ class Storage:
 
     def delete_template(self, template_id: str) -> None:
         template_id = validate_id(template_id, "模板 ID")
-        path = self.templates_dir / f"{template_id}.json"
-        if not path.exists():
-            raise NotFoundError(f"检查表模板不存在：{template_id}")
-        path.unlink()
+        with self._write_lock:
+            path = self.templates_dir / f"{template_id}.json"
+            if not path.exists():
+                raise NotFoundError(f"检查表模板不存在：{template_id}")
+            path.unlink()
 
     def new_template_id(self) -> str:
         stamp = datetime.now().strftime("%Y%m%d%H%M%S")
         return f"tpl_{stamp}_{uuid.uuid4().hex[:4]}"
 
     # ------------------------------------------------------------------ 记录
-    def list_records(self) -> list[dict]:
-        result = []
-        for path in self.records_dir.glob("*.json"):
-            try:
-                result.append(_read_json(path))
-            except (OSError, ValueError):
-                continue
-        result.sort(key=lambda r: r.get("meta", {}).get("updated_at", ""), reverse=True)
-        return result
-
     def get_record(self, record_id: str) -> dict:
         record_id = validate_id(record_id, "记录编号")
         path = self.records_dir / f"{record_id}.json"
@@ -250,16 +241,12 @@ class Storage:
     def next_record_id(self, year: int | None = None) -> str:
         """按 GCJL-{年份}-{三位流水号} 生成下一个编号。"""
         year = int(year or datetime.now().year)
+        pattern = re.compile(rf"^GCJL-{year}-(\d{{3,}})$")
         with self._id_lock:
             max_seq = 0
-            pattern = re.compile(rf"^GCJL-{year}-(\d{{3,}})$")
+            # 记录文件名就是记录编号（save_record 以 record_id 命名），无需解析整份 JSON
             for path in self.records_dir.glob("*.json"):
-                try:
-                    rec = _read_json(path)
-                    rid = str(rec.get("meta", {}).get("record_id", ""))
-                except (OSError, ValueError):
-                    rid = path.stem
-                m = pattern.match(rid)
+                m = pattern.match(path.stem)
                 if m:
                     max_seq = max(max_seq, int(m.group(1)))
             return f"GCJL-{year}-{max_seq + 1:03d}"

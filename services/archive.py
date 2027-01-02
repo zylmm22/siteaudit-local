@@ -21,9 +21,10 @@ from typing import Any
 
 import xmltodict
 
-from services.domain import copy_photo_ai_meta, extract_unclosed_ncs, normalize_record, summarize_record
+from services.domain import extract_unclosed_ncs, normalize_record, summarize_record
 from services.errors import ConflictError, ParseError, ValidationError
-from services.storage import Storage, decode_data_url
+from services.photo_store import materialize_photo_list
+from services.storage import Storage
 
 XML_ROOT = "SiteAuditRecord"
 XML_FORMAT = "siteaudit-typed-v1"
@@ -198,95 +199,52 @@ def decode_archive_bytes(data: bytes, filename: str = "") -> dict:
     return raw
 
 
-def _decode_photo_data(photo: dict) -> bytes | None:
-    data = photo.get("data")
-    if not isinstance(data, str) or not data.strip():
-        return None
-    if data.startswith("data:"):
-        _, raw = decode_data_url(data)
-        return raw
-    try:
-        return base64.b64decode(data, validate=True)
-    except Exception as exc:
-        raise ValidationError(f"照片 {photo.get('filename', '')} 的内嵌 base64 数据损坏。") from exc
-
-
-def _materialize_photo_list(photos: Any, record_id: str, storage: Storage) -> Any:
+def _materialize_photos(photos: Any, record_id: str, storage: Storage) -> Any:
+    """归档照片落盘：内嵌 data 解码保存；没有内嵌数据的本机引用就地保留或复制到当前记录。"""
     if not isinstance(photos, list):
         return photos
-    new_list = []
-    for photo in photos:
-        if not isinstance(photo, dict):
-            continue
-        raw = _decode_photo_data(photo)
-        if raw is None:
-            # 没有内嵌 data：若引用的是本机其它记录目录下的照片文件，复制一份归当前记录所有，
-            # 避免删除被引用记录（整目录删除图片）时连带删掉本记录的照片。
-            try:
-                src_path = storage.resolve_photo_path(photo)
-            except ValidationError:
-                src_path = None
-            target_dir = (storage.images_dir / record_id).resolve()
-            if src_path is not None and src_path.is_file():
-                if src_path.parent == target_dir:
-                    new_list.append(photo)
-                    continue
-                try:
-                    raw = src_path.read_bytes()
-                except OSError:
-                    raw = None
-            if raw is None:
-                new_list.append(photo)
-                continue
-        saved = storage.save_image(
-            record_id,
-            raw,
-            filename=photo.get("filename") or "photo.jpg",
-            photo_id=photo.get("id") or None,
-            caption=photo.get("caption") or "",
-        )
-        new_list.append(copy_photo_ai_meta(photo, saved))
-    return new_list
+    return materialize_photo_list(photos, storage, record_id, missing="keep", copy_referenced=True)
 
 
 def _materialize_nc_photos(nc: dict, record_id: str, storage: Storage) -> None:
     for key in ("photos_before", "photos_after"):
         if key in nc:
-            nc[key] = _materialize_photo_list(nc.get(key), record_id, storage)
+            nc[key] = _materialize_photos(nc.get(key), record_id, storage)
     rect = nc.get("rectification")
     if isinstance(rect, dict) and "photos_after" in rect:
-        rect["photos_after"] = _materialize_photo_list(rect.get("photos_after"), record_id, storage)
+        rect["photos_after"] = _materialize_photos(rect.get("photos_after"), record_id, storage)
     onsite = nc.get("onsite_review")
     if isinstance(onsite, dict) and "photos" in onsite:
-        onsite["photos"] = _materialize_photo_list(onsite.get("photos"), record_id, storage)
+        onsite["photos"] = _materialize_photos(onsite.get("photos"), record_id, storage)
 
 
 def import_archive_bytes(data: bytes, filename: str, storage: Storage, overwrite: bool = False) -> dict:
-    """导入 JSON/XML 归档并保存到本机记录库。"""
+    """导入 JSON/XML 归档并保存到本机记录库（全程持有写锁，避免与手机回传/PC 保存交叉覆盖）。"""
     raw = decode_archive_bytes(data, filename)
     record_id = str(raw.get("meta", {}).get("record_id") or "").strip()
     if not record_id:
         raise ValidationError("归档文件缺少 meta.record_id，无法导入。")
-    exists = storage.record_exists(record_id)
-    if exists and not overwrite:
-        raise ConflictError(f"记录 {record_id} 已存在。如需覆盖请选择“覆盖导入”。", "record_exists")
+    with storage._write_lock:
+        exists = storage.record_exists(record_id)
+        if exists and not overwrite:
+            raise ConflictError(f"记录 {record_id} 已存在。如需覆盖请选择“覆盖导入”。", "record_exists")
 
-    # 先做一次规范化校验（此时不写图片，避免无效文件产生垃圾文件）
-    normalize_record(copy.deepcopy(raw))
+        # 先做一次规范化校验（此时不写图片，避免无效文件产生垃圾文件）
+        normalize_record(copy.deepcopy(raw))
 
-    work = copy.deepcopy(raw)
-    for item in list(work.get("checklist_items") or []):
-        if isinstance(item, dict) and "photos" in item:
-            item["photos"] = _materialize_photo_list(item.get("photos"), record_id, storage)
-    for nc in list(work.get("nc_records") or []):
-        if isinstance(nc, dict):
-            _materialize_nc_photos(nc, record_id, storage)
-    for nc in list(work.get("prev_unclosed_ncs") or []):
-        if isinstance(nc, dict):
-            _materialize_nc_photos(nc, record_id, storage)
+        work = copy.deepcopy(raw)
+        for item in list(work.get("checklist_items") or []):
+            if isinstance(item, dict) and "photos" in item:
+                item["photos"] = _materialize_photos(item.get("photos"), record_id, storage)
+        for nc in list(work.get("nc_records") or []):
+            if isinstance(nc, dict):
+                _materialize_nc_photos(nc, record_id, storage)
+        for nc in list(work.get("prev_unclosed_ncs") or []):
+            if isinstance(nc, dict):
+                _materialize_nc_photos(nc, record_id, storage)
 
-    record = normalize_record(work)
-    return storage.save_record(record)
+        record = normalize_record(work)
+        return storage.save_record(record)
 
 
 def parse_archive_preview(data: bytes, filename: str) -> dict:

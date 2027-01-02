@@ -10,7 +10,6 @@ data/images/<record_id>/，记录经 normalize_record() 规范化后写入 data/
 """
 from __future__ import annotations
 
-import base64
 import copy
 import hashlib
 import json
@@ -25,7 +24,6 @@ from services.domain import (
     SIGNATURE_ROLES,
     _next_nc_id,
     canonical_signers,
-    copy_photo_ai_meta,
     nc_prefix,
     normalize_record,
     signature_image_list,
@@ -33,64 +31,12 @@ from services.domain import (
     summarize_record,
 )
 from services.errors import ValidationError
-from services.storage import Storage, decode_data_url, validate_id
+from services.photo_store import materialize_photo_list, norm_zip_name as _norm_zip_name
+from services.storage import Storage, validate_id
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
 # 解压后总大小上限，防止 zip 炸弹（压缩包本身限制 160MB，解压后允许 3 倍）
 MAX_UNCOMPRESSED = MAX_MOBILE_UPLOAD * 3
-
-
-def _norm_zip_name(name: str) -> str:
-    name = str(name or "").replace("\\", "/")
-    while name.startswith("./"):
-        name = name[2:]
-    return name.lstrip("/")
-
-
-def _decode_inline_photo(photo: dict) -> bytes | None:
-    data = photo.get("data")
-    if not isinstance(data, str) or not data.strip():
-        return None
-    if data.startswith("data:"):
-        _, raw = decode_data_url(data)
-        return raw
-    try:
-        return base64.b64decode(data, validate=True)
-    except Exception as exc:
-        raise ValidationError(f"照片 {photo.get('filename') or photo.get('path') or ''} 的内嵌 Base64 数据损坏。") from exc
-
-
-def _local_existing_photo(photo: dict, storage: Storage, record_id: str, existing_by_id: dict[str, dict]) -> dict | None:
-    """照片已在本机当前记录目录落盘时直接复用引用，避免每次回传重复写新文件留下孤儿图片。"""
-    pid = str(photo.get("id") or "")
-    ex = existing_by_id.get(pid) if pid else None
-    if ex:
-        try:
-            ex_path = storage.resolve_photo_path(ex)
-            if ex_path.is_file():
-                reused = dict(ex)
-                reused["id"] = pid
-                reused["caption"] = str(photo.get("caption") or ex.get("caption") or "")
-                return copy_photo_ai_meta(ex, reused)
-        except (ValidationError, OSError):
-            pass
-    # 手机从 PC 拉取的原照片：filename 或 path basename 即磁盘存储文件名
-    folder = (storage.images_dir / record_id).resolve()
-    names = [PurePosixPath(_norm_zip_name(str(photo.get("path") or ""))).name, str(photo.get("filename") or "")]
-    for name in names:
-        if not name or PurePosixPath(name).name != name:
-            continue
-        candidate = (folder / name).resolve()
-        if candidate.parent == folder and candidate.is_file():
-            reused = {
-                "id": pid or f"ph_local_{name}",
-                "filename": str(photo.get("filename") or name),
-                "mime": str(photo.get("mime") or "image/jpeg"),
-                "path": f"images/{record_id}/{name}",
-                "caption": str(photo.get("caption") or ""),
-            }
-            return copy_photo_ai_meta(photo, reused)
-    return None
 
 
 def _materialize_photo_list(
@@ -100,43 +46,9 @@ def _materialize_photo_list(
     lookup: Callable[[str], bytes | None],
     existing_photos: list[dict] | None = None,
 ) -> None:
-    if not isinstance(photos, list):
-        return
-    existing_by_id = {
-        str(p.get("id")): p for p in (existing_photos or []) if isinstance(p, dict) and p.get("id")
-    }
-    saved_list = []
-    for photo in photos:
-        if not isinstance(photo, dict):
-            continue
-        reused = _local_existing_photo(photo, storage, record_id, existing_by_id)
-        if reused is not None:
-            saved_list.append(reused)
-            continue
-        raw = _decode_inline_photo(photo)
-        source_name = str(photo.get("path") or photo.get("filename") or "photo.jpg")
-        if raw is None:
-            candidates: list[str] = []
-            norm = _norm_zip_name(source_name)
-            basename = PurePosixPath(norm).name if norm else ""
-            for cand in (norm, f"images/{basename}" if basename else "", basename, str(photo.get("filename") or "")):
-                if cand and cand not in candidates:
-                    candidates.append(cand)
-            for cand in candidates:
-                raw = lookup(cand)
-                if raw is not None:
-                    break
-        if raw is None:
-            raise ValidationError(f"数据包缺少照片文件：{source_name}。请重新导出或检查压缩包是否完整。")
-        saved = storage.save_image(
-            record_id,
-            raw,
-            filename=str(photo.get("filename") or PurePosixPath(source_name).name or "photo.jpg"),
-            photo_id=str(photo.get("id") or "") or None,
-            caption=str(photo.get("caption") or ""),
-        )
-        saved_list.append(copy_photo_ai_meta(photo, saved))
-    photos[:] = saved_list
+    """手机回传照片落盘：复用本机已有照片，解码内嵌数据或从数据包按名查找，缺图时报错。"""
+    if isinstance(photos, list):
+        photos[:] = materialize_photo_list(photos, storage, record_id, lookup=lookup, existing_photos=existing_photos or [])
 
 
 def _sync_item_photos_soft(item: dict, storage: Storage, record_id: str, lookup: Callable[[str], bytes | None]) -> None:
@@ -147,39 +59,8 @@ def _sync_item_photos_soft(item: dict, storage: Storage, record_id: str, lookup:
     不让手机端因缺少 PC 端专属照片而整包回传失败。
     """
     photos = item.get("photos")
-    if not isinstance(photos, list):
-        return
-    kept: list[dict] = []
-    for photo in photos:
-        if not isinstance(photo, dict):
-            continue
-        raw = _decode_inline_photo(photo)
-        source_name = str(photo.get("path") or photo.get("filename") or "photo.jpg")
-        if raw is None:
-            norm = _norm_zip_name(source_name)
-            basename = PurePosixPath(norm).name if norm else ""
-            for cand in (norm, f"images/{basename}" if basename else "", basename, str(photo.get("filename") or "")):
-                if cand:
-                    raw = lookup(cand)
-                    if raw is not None:
-                        break
-        if raw is not None:
-            saved = storage.save_image(
-                record_id,
-                raw,
-                filename=str(photo.get("filename") or PurePosixPath(source_name).name or "photo.jpg"),
-                photo_id=str(photo.get("id") or "") or None,
-                caption=str(photo.get("caption") or ""),
-            )
-            kept.append(copy_photo_ai_meta(photo, saved))
-            continue
-        try:
-            local_exists = storage.resolve_photo_path(photo).is_file()
-        except ValidationError:
-            local_exists = False
-        if local_exists:
-            kept.append(photo)
-    item["photos"] = kept
+    if isinstance(photos, list):
+        item["photos"] = materialize_photo_list(photos, storage, record_id, lookup=lookup, missing="drop")
 
 
 _ROLES = SIGNATURE_ROLES
@@ -440,8 +321,9 @@ def _merge_into_existing(
             for field_name in ("linked_item_no", "linked_sub_id", "severity", "description", "resp_dept", "resp_person", "due_date"):
                 base[field_name] = copy.deepcopy(m_nc.get(field_name))
             base["photos_before"] = _merge_photo_lists(ex.get("photos_before"), m_nc.get("photos_before"), removed_photo_ids)
-            base["ai_ocr_note"] = m_nc.get("ai_ocr_note") or ex.get("ai_ocr_note", "")
-            base["ai_vision_note"] = m_nc.get("ai_vision_note") or ex.get("ai_vision_note", "")
+            # 手机从不运行 AI，带回的只是下发时的旧备注：PC 端已有结果时以 PC 为准
+            base["ai_ocr_note"] = ex.get("ai_ocr_note") or m_nc.get("ai_ocr_note", "")
+            base["ai_vision_note"] = ex.get("ai_vision_note") or m_nc.get("ai_vision_note", "")
             merged_ncs.append(base)
         else:
             # 手机上新建、PC 上不存在的 NC：若编号与 PC 现有卡片碰撞（或为空/重复），重新分配编号。
@@ -568,12 +450,29 @@ def _merge_into_existing(
 
 
 def _carry_inline_data(src_list, dst_list) -> None:
-    """normalize_record 会去掉照片内嵌 data 字段；落盘前把原始 data 映射回待写副本。"""
+    """normalize_record 会去掉照片内嵌 data 字段；落盘前按照片 id 把原始 data 映射回待写副本（无 id 时按顺序配对）。"""
     if not isinstance(src_list, list) or not isinstance(dst_list, list):
         return
-    for i, src in enumerate(src_list):
-        if i < len(dst_list) and isinstance(src, dict) and src.get("data"):
-            dst_list[i]["data"] = src["data"]
+    used: set[int] = set()
+    for dst in dst_list:
+        if not isinstance(dst, dict):
+            continue
+        src = None
+        dst_id = str(dst.get("id") or "")
+        if dst_id:
+            for idx, cand in enumerate(src_list):
+                if idx not in used and isinstance(cand, dict) and str(cand.get("id") or "") == dst_id:
+                    src = cand
+                    used.add(idx)
+                    break
+        if src is None:
+            for idx, cand in enumerate(src_list):
+                if idx not in used and isinstance(cand, dict):
+                    src = cand
+                    used.add(idx)
+                    break
+        if src is not None and src.get("data"):
+            dst["data"] = src["data"]
 
 
 def _save_record_with_photos(raw: dict, storage: Storage, lookup: Callable[[str], bytes | None]) -> tuple[dict, str]:
@@ -603,9 +502,25 @@ def _save_record_with_photos(raw: dict, storage: Storage, lookup: Callable[[str]
     for it in work.get("checklist_items") or []:
         s_it = src_items.get(it.get("item_no")) or {}
         _carry_inline_data(s_it.get("photos"), it.get("photos"))
-    src_ncs = list(work_raw.get("nc_records") or [])
-    for i, nc in enumerate(work.get("nc_records") or []):
-        s_nc = src_ncs[i] if i < len(src_ncs) and isinstance(src_ncs[i], dict) else {}
+    # normalize_record 可能删掉空白 NC 或追加新 NC，下标会错位：按 nc_id 匹配原始条目（重复编号时退回按关联子项匹配）
+    src_ncs = [n for n in (work_raw.get("nc_records") or []) if isinstance(n, dict)]
+    matched_src: set[int] = set()
+
+    def _source_nc(nc: dict) -> dict:
+        nc_id = str(nc.get("nc_id") or "")
+        for idx, src in enumerate(src_ncs):
+            if idx not in matched_src and nc_id and str(src.get("nc_id") or "") == nc_id:
+                matched_src.add(idx)
+                return src
+        key = (str(nc.get("linked_item_no")), str(nc.get("linked_sub_id") or ""))
+        for idx, src in enumerate(src_ncs):
+            if idx not in matched_src and (str(src.get("linked_item_no")), str(src.get("linked_sub_id") or "")) == key:
+                matched_src.add(idx)
+                return src
+        return {}
+
+    for nc in work.get("nc_records") or []:
+        s_nc = _source_nc(nc)
         _carry_inline_data(s_nc.get("photos_before"), nc.get("photos_before"))
         s_rect = s_nc.get("rectification") if isinstance(s_nc.get("rectification"), dict) else {}
         rect = nc.get("rectification")

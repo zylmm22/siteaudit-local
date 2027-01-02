@@ -214,3 +214,54 @@ def test_domain_prev_onsite_photos_roundtrip(sample_template, tmp_path, sample_p
     imported = import_archive_bytes(raw, "GCJL-2026-007.json", dst)
     onsite_photo = imported["prev_unclosed_ncs"][0]["onsite_review"]["photos"][0]
     assert (dst.root / onsite_photo["path"]).read_bytes() == sample_photo_bytes
+
+
+def test_return_with_dropped_empty_nc_keeps_inline_photo_on_right_card(sample_template, tmp_path, sample_photo_bytes):
+    from services.mobile_sync import sync_mobile_form
+
+    st = Storage(tmp_path / "data")
+    rec = create_record_from_template(sample_template, "GCJL-2026-030", "测试工序", "2026-04-12", today="2026-04-12")
+    rec["checklist_items"][0]["sub_items"][0]["status"] = "fail"
+    rec["checklist_items"][1]["sub_items"][0]["status"] = "fail"
+    rec = st.save_record(normalize_record(rec, today="2026-04-12"))
+    mob = json.loads(json.dumps(rec))
+    # 手机把 1-1 改回符合但保留了空白 NC 卡片；第二张 NC 带内嵌照片
+    mob["checklist_items"][0]["sub_items"][0]["status"] = "pass"
+    mob["nc_records"][1]["description"] = "现场记录不完整"
+    mob["nc_records"][1]["photos_before"] = [
+        {
+            "id": "ph_inline_1",
+            "filename": "现场.jpg",
+            "mime": "image/jpeg",
+            "path": "images/GCJL-2026-030/inline.jpg",
+            "caption": "",
+            "data": "data:image/jpeg;base64," + base64.b64encode(sample_photo_bytes).decode("ascii"),
+        }
+    ]
+    saved, action = sync_mobile_form(mob, [], st)
+    assert action == "updated"
+    assert [n["linked_sub_id"] for n in saved["nc_records"]] == ["2-1"]
+    photo = saved["nc_records"][0]["photos_before"][0]
+    assert photo["id"] == "ph_inline_1"
+    assert st.resolve_photo_path(photo).read_bytes() == sample_photo_bytes
+
+
+def test_mobile_return_keeps_newer_pc_ai_note(sample_template, tmp_path):
+    from services.mobile_sync import sync_mobile_form
+
+    st = Storage(tmp_path / "data")
+    rec = create_record_from_template(sample_template, "GCJL-2026-031", "测试工序", "2026-04-12", today="2026-04-12")
+    rec["checklist_items"][0]["sub_items"][0]["status"] = "fail"
+    rec = normalize_record(rec, today="2026-04-12")
+    rec["nc_records"][0]["description"] = "旧描述"
+    rec["nc_records"][0]["ai_ocr_note"] = "旧 AI 备注"
+    rec = st.save_record(normalize_record(rec, today="2026-04-12"))
+    mob = json.loads(json.dumps(rec))  # 手机带回的是下发时的旧备注
+    pc = st.get_record("GCJL-2026-031")
+    pc["nc_records"][0]["ai_ocr_note"] = "PC 新 AI 备注"
+    st.save_record(normalize_record(pc, today="2026-04-12"))
+    mob["nc_records"][0]["description"] = "手机更新后的描述"
+    saved, _ = sync_mobile_form(mob, [], st)
+    nc = saved["nc_records"][0]
+    assert nc["description"] == "手机更新后的描述"
+    assert nc["ai_ocr_note"] == "PC 新 AI 备注"

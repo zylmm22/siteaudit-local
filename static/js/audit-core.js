@@ -195,6 +195,39 @@
     return signers[roleKey] || [];
   };
 
+  // 报告标题生成规则：与 services/title_rules.py 的 compose_document_title 保持一致（PC / 手机 / 离线单文件共用这一份 JS）
+  CORE.PROCESS_KEYWORDS = ['过程监督检查记录', '监督检查记录', '过程监督检查', '监督检查', '过程监督', '考核办法', '工序/部门'];
+  CORE.isProcessTemplate = function (name) {
+    const text = String(name || '');
+    return CORE.PROCESS_KEYWORDS.some((k) => text.indexOf(k) >= 0);
+  };
+  CORE.composeTitle = function (prefix, templateName, titleTemplate) {
+    const p = String(prefix || '').trim();
+    const tname = String(templateName || '').trim();
+    const ttpl = String(titleTemplate || '').trim();
+    if (ttpl) {
+      let rendered = ttpl
+        .replace(/\{name\}/g, p)
+        .replace(/\{title_prefix\}/g, p)
+        .replace(/\{template\}/g, tname)
+        .replace(/\{template_name\}/g, tname)
+        .replace(/\{模板名称\}/g, tname);
+      rendered = rendered.replace(/[ \t]+/g, ' ').trim()
+        .replace(/^[\s\-–—_/|:：]+/, '')
+        .replace(/[\s\-–—_/|:：]+$/, '');
+      if (rendered) return rendered;
+      return tname || p || '工序/部门过程监督检查记录';
+    }
+    if (tname && !CORE.isProcessTemplate(tname)) {
+      return p ? `${p} - ${tname}` : tname;
+    }
+    if (!p) return '工序/部门过程监督检查记录';
+    const suffixes = ['工序', '部门', '部', '车间', '科室', '班组', '中心', '分厂', '产线', '公司'];
+    const contains = ['工序', '部门', '生产线', '产线', '车间', '科室', '班组'];
+    if (suffixes.some((s) => p.endsWith(s)) || contains.some((s) => p.indexOf(s) >= 0)) return `${p}过程监督检查记录`;
+    return `${p}工序/部门过程监督检查记录`;
+  };
+
   CORE.ncPrefix = function (recordId) {
     const rid = String(recordId || '');
     if (rid.indexOf('GCJL-') === 0) return rid.slice(5);

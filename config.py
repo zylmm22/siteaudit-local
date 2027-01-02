@@ -30,7 +30,6 @@ CERT_DIR = DATA_DIR / "certs"
 # 服务监听配置：默认绑定 0.0.0.0 以便手机通过局域网访问；仅本机使用可设 SITE_AUDIT_HOST=127.0.0.1
 HOST = os.environ.get("SITE_AUDIT_HOST", "0.0.0.0")
 HTTP_PORT = int(os.environ.get("SITE_AUDIT_PORT", "8000"))
-PORT = HTTP_PORT  # 向后兼容第 1 阶段变量名
 HTTPS_PORT = int(os.environ.get("SITE_AUDIT_HTTPS_PORT", "8443"))
 HTTPS_ENABLED = os.environ.get("SITE_AUDIT_HTTPS", "1").strip().lower() not in ("0", "false", "off", "no")
 

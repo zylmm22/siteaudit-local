@@ -331,7 +331,10 @@
   function ncsForItem(no) { return ncs().filter(function (nc) { return Number(nc.linked_item_no) === Number(no); }); }
   function ncsForSub(item, sub) { return sub.status === 'fail' ? ncs().filter(function (nc) { return Number(nc.linked_item_no) === Number(item.item_no) && nc.linked_sub_id === sub.sub_id; }) : []; }
   function photoSrc(p) { return (p && (p.data || (p.id && PREVIEWS[String(p.id)]))) || ''; }
-  function documentTitle() { const m = meta(); return String(m.document_title || m.title_prefix || '现场检查任务'); }
+  function documentTitle() {
+    const m = meta();
+    return String(m.document_title || CORE.composeTitle(m.title_prefix, m.template_name, m.title_template) || '现场检查任务');
+  }
 
   /* ---------------------------------------------------------------------- 状态计算 */
   function itemStatus(item) {

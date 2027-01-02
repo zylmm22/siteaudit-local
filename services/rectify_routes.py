@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, File, UploadFile
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 
 from config import MAX_RECEIPT_UPLOAD
 from services.errors import ServiceError, ValidationError
@@ -76,6 +77,6 @@ def build_rectify_router(storage: Storage) -> APIRouter:
                     "files_too_large",
                 )
             payload.append((filename, b"".join(chunks)))
-        return merge_receipts(storage, record_id, payload)
+        return await run_in_threadpool(merge_receipts, storage, record_id, payload)
 
     return router

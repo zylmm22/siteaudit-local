@@ -20,9 +20,46 @@ from services.parsers import parse_template_file  # noqa: E402
 from services.storage import Storage  # noqa: E402
 
 
+def _build_sample_pdf() -> bytes:
+    """生成一份 20 项 / 42 子问 / 满分 100 的合成检查表 PDF（真实样例 PDF 未入库时的固定夹具）。"""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
+
+    pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    cell = ParagraphStyle("cell", fontName="STSong-Light", fontSize=9, leading=12, wordWrap="CJK")
+    heading = ParagraphStyle("heading", fontName="STSong-Light", fontSize=16, leading=22)
+    special = {
+        1: ["现场是否有文件指导生产？", "现场执行文件是否完整有效、为受控版本？", "操作人员是否经过培训并持证上岗？"],
+        2: [
+            "工作令、检验记录等现场记录是否真实、完整，与实物和指导文件要求一致？",
+            "记录真实数据时是否扣除了设备计量偏差，最终真实值是否在工艺要求范围内？",
+        ],
+        3: ["工艺参数设置是否符合？", "工艺参数记录是否符合？"],
+        14: ["不合格品是否及时隔离并标识？", "返工返修是否经过评审？", "纠正措施是否落实？", "效果是否验证？"],
+        15: ["计量器具是否在检定有效期内？", "校准标识是否清晰完好？"],
+        16: ["对重复发生的问题是否分析并查明真实原因。"],
+    }
+    default = ["设备日常点检是否按规定执行？", "发现异常是否及时记录并处理？"]
+    headers = ["序号", "分值（0-5）", "检查项目", "检查记录", "责任部门", "责任人"]
+    rows = [[Paragraph(h, cell) for h in headers]]
+    for no in range(1, 21):
+        text = "".join(special.get(no, default))
+        rows.append([Paragraph(str(no), cell), Paragraph("5", cell), Paragraph(text, cell), Paragraph("", cell), Paragraph("", cell), Paragraph("", cell)])
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=36, rightMargin=36, topMargin=36, bottomMargin=36)
+    table = Table(rows, colWidths=[40, 60, 430, 140, 60, 60], repeatRows=1)
+    table.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.black), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    doc.build([Paragraph("生产过程监督检查记录", heading), table])
+    return buf.getvalue()
+
+
 @pytest.fixture(scope="session")
 def sample_pdf_path() -> Path:
-    # 根目录样例 PDF 可能被整理到“检查表样式/”子目录：两处都查找，避免 35 个核心用例静默 skip
+    # 根目录样例 PDF 可能被整理到“检查表样式/”子目录：两处都查找，避免核心用例静默 skip
     preferred_name = "《生产过程监督检查考核办法》表单(1).pdf"
     sub_dir = ROOT / "检查表样式"
     for cand in (ROOT / preferred_name, sub_dir / preferred_name):
@@ -35,8 +72,11 @@ def sample_pdf_path() -> Path:
 
 
 @pytest.fixture(scope="session")
-def sample_pdf_bytes(sample_pdf_path: Path) -> bytes:
-    return sample_pdf_path.read_bytes()
+def sample_pdf_bytes(request) -> bytes:
+    try:
+        return request.getfixturevalue("sample_pdf_path").read_bytes()
+    except pytest.skip.Exception:
+        return _build_sample_pdf()
 
 
 @pytest.fixture(scope="session")
