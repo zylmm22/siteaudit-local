@@ -19,6 +19,7 @@ from services.parsers.common import (
 
 
 _SECTION_LINE_RE = re.compile(r"^(?:[A-Z]\s*[\.、．]\s*\S+|\S{1,10}部分)$")
+MAX_PDF_PAGES = 120
 
 
 def _try_parse_supplier_survey(pdf: pdfplumber.PDF) -> tuple[list[dict], int] | None:
@@ -88,6 +89,8 @@ def parse_pdf(data: bytes) -> tuple[list[dict], list[str], int]:
         with pdf:
             if not pdf.pages:
                 raise ParseError("PDF 中没有任何页面。")
+            if len(pdf.pages) > MAX_PDF_PAGES:
+                raise ParseError(f"PDF 页数过多（{len(pdf.pages)} 页，上限 {MAX_PDF_PAGES} 页），请拆分后再上传。")
             for page_index, page in enumerate(pdf.pages, start=1):
                 try:
                     tables = page.extract_tables()

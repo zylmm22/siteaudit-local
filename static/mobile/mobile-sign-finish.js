@@ -21,7 +21,7 @@
       this.$nextTick(() => this.initSigCanvas());
     },
     closeSig() { this.sigOpen = false; this.sigDrawing = false; },
-    initSigCanvas() {
+    initSigCanvas(preserveSnapshot) {
       const canvas = this.$refs.sigCanvas;
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
@@ -38,10 +38,20 @@
       this.sigHasStroke = false;
       this.sigDrawing = false;
       this.sigLast = null;
+      const token = (this._sigCanvasToken = (this._sigCanvasToken || 0) + 1);
+      // 旋转/尺寸变化：把刚手写的位图快照同步画回新画布，并保持“本次有新笔迹”状态，
+      // 否则确认保存时会被误判为未修改而静默丢弃签名。
+      if (preserveSnapshot) {
+        const w = rect.width;
+        const h = rect.height;
+        ctx.drawImage(preserveSnapshot, 0, 0, preserveSnapshot.width, preserveSnapshot.height, 0, 0, w, h);
+        this.sigHasStroke = true;
+        return;
+      }
       if (M.isDataImage(this.sigInitial)) {
         const img = new Image();
         img.onload = () => {
-          if (!this.sigCtx) return;
+          if (!this.sigCtx || token !== this._sigCanvasToken) return;
           const w = rect.width;
           const h = rect.height;
           const scale = Math.min(w / img.width, h / img.height);
@@ -200,13 +210,27 @@
         fd.append('file', blob, filename);
         let resp;
         try {
-          resp = await fetch(origin + '/api/mobile/sync_upload', { method: 'POST', body: fd, headers: M.authHeaders() });
+          resp = await fetch(origin + '/api/mobile/sync_upload', { method: 'POST', body: fd, headers: M.authHeaders(null, origin) });
         } catch (e) {
-          throw new Error('无法连接 PC，请确认手机与 PC 在同一网络且 PC 服务正在运行');
+          throw new Error('无法连接 PC，请确认手机与 PC 在同一网络且 PC 服务正在运行', { cause: e });
         }
         let data = null;
         try { data = await resp.json(); } catch (e) { data = null; }
         if (!resp.ok) throw new Error((data && data.detail) || ('回传失败（HTTP ' + resp.status + '）'));
+        // 回传成功后采用服务端返回的权威签字人记录与基线：否则第二次补签/重签/清除会被
+        // 误判为“基于旧基线的陈旧修改”而静默忽略。
+        const savedMeta = data && data.record && data.record.meta;
+        if (savedMeta && this.record && this.record.meta) {
+          this.record.meta.signers = M.clone(savedMeta.signers || {});
+          this.record.meta.signature_manifest = M.clone(savedMeta.signature_manifest || {});
+          this.record.meta.signature_baseline = M.clone(savedMeta.signature_baseline || {});
+          if (savedMeta.updated_at) this.record.meta.updated_at = savedMeta.updated_at;
+          if (savedMeta.revision !== undefined) this.record.meta.revision = savedMeta.revision;
+          M.syncLegacySignatures(this.record.meta);
+          M.clearRemovedPhotoIds(this.record.meta);
+        }
+        this.lastZipBlob = null;
+        this.lastZipName = '';
         const now = new Date().toISOString();
         await this.persistNow({ dirty: false, synced_at: now, source_origin: origin });
         this.uploadOk = true;
@@ -226,15 +250,12 @@
       if (this.finishBusy) return;
       this.finishBusy = true;
       try {
-        let blob = this.lastZipBlob;
-        let filename = this.lastZipName;
-        if (!blob) {
-          const built = await this.buildZipBlob();
-          blob = built.blob;
-          filename = built.filename;
-          this.lastZipBlob = blob;
-          this.lastZipName = filename;
-        }
+        // 每次分享都重新打包，避免复用旧 Blob 把补签/新增照片/改分前的旧数据发出去。
+        const built = await this.buildZipBlob();
+        const blob = built.blob;
+        const filename = built.filename;
+        this.lastZipBlob = blob;
+        this.lastZipName = filename;
         const file = new File([blob], filename, { type: 'application/zip' });
         if (navigator.canShare && navigator.canShare({ files: [file] })) {
           await navigator.share({ files: [file], title: filename, text: 'SiteAudit 离线检查数据包' });

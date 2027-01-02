@@ -16,9 +16,7 @@ import zipfile
 from io import BytesIO
 from pathlib import Path
 
-import pytest
 from docx import Document
-from docx.shared import Cm
 from pypdf import PdfReader
 from PIL import Image, ImageDraw
 
@@ -257,7 +255,7 @@ def test_mobile_link_manual_host_builds_custom_url_qr_payload_and_cert_san(clien
     assert "不在当前检测到的网卡列表" in d["warning"]
 
     # 2) 直接粘贴完整 URL：自动解析协议、主机与端口，路径统一为当前任务的 /mobile/?task=...
-    d2 = client.get(f"/api/mobile/link/{rid}", params={"host": f"https://192.168.50.88:9443/mobile/?task=OLD"}).json()
+    d2 = client.get(f"/api/mobile/link/{rid}", params={"host": "https://192.168.50.88:9443/mobile/?task=OLD"}).json()
     assert d2["selected_key"] == "manual|192.168.50.88|https|9443"
     assert d2["url"] == f"https://192.168.50.88:9443/mobile/?task={rid}"
     # 手动 HTTPS IP 会立即写入服务器证书 SAN（CA 不变），手机扫描后不会因证书不含新 IP 而报错

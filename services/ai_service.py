@@ -27,7 +27,7 @@ import re
 import threading
 import time
 import unicodedata
-from datetime import date, datetime
+from datetime import date
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -150,6 +150,9 @@ MODE_KEYWORDS: dict[str, list[str]] = {
 # --------------------------------------------------------------------------- 并发保护
 _AI_LOCK = threading.Lock()        # 所有推理串行：保护 8GB 显存，杜绝并发请求 Ollama / OCR
 _ENGINE_LOCK = threading.Lock()    # RapidOCR 引擎延迟初始化
+_STATUS_CACHE: dict[tuple[str, str], tuple[float, bool, list[dict], str]] = {}
+_STATUS_CACHE_LOCK = threading.Lock()
+_STATUS_CACHE_TTL = 15.0           # Ollama 状态/模型列表缓存秒数：避免每次打开页面都等待本机探测超时
 _OCR_ENGINE: Any = None
 _OCR_ERROR: str = ""
 _OCR_VERSION: str = ""
@@ -284,6 +287,10 @@ def update_settings(storage: Storage, payload: dict) -> dict:
             merged[key] = payload[key]
     validated = validate_settings(merged)
     _atomic_write_json(settings_path(storage), validated)
+    root_key = str(Path(storage.root).resolve())
+    with _STATUS_CACHE_LOCK:
+        for key in [k for k in _STATUS_CACHE if k[0] == root_key]:
+            _STATUS_CACHE.pop(key, None)
     return validated
 
 
@@ -1020,18 +1027,35 @@ def _analyze_transcribe_deep(raw: bytes, settings: dict, raw_text: str, started:
 
 # =========================================================================== 状态检测
 def get_status(storage: Storage) -> dict:
-    """检测 RapidOCR 与 Ollama 是否就绪，并返回本机已下载模型列表。"""
+    """检测 RapidOCR 与 Ollama 是否就绪，并返回本机已下载模型列表。
+
+    Ollama 探测（成功或失败）结果缓存 15 秒：Ollama 未启动时 localhost 双栈连接超时约 2–4 秒，
+    不应在每次页面挂载/打开设置时重复等待；设置保存后按新 URL 自然切换到新的缓存键。
+    """
     settings = load_settings(storage)
     engine, ocr_error = get_ocr_engine()
     rapidocr_ready = engine is not None
-    ollama_online = False
-    ollama_error = ""
-    models: list[dict] = []
-    try:
-        models = fetch_ollama_models(settings["ollama_url"], timeout=1.8)
-        ollama_online = True
-    except ServiceError as exc:
-        ollama_error = exc.message
+    cache_key = (str(Path(storage.root).resolve()), settings["ollama_url"])
+    now = time.monotonic()
+    cached = None
+    with _STATUS_CACHE_LOCK:
+        hit = _STATUS_CACHE.get(cache_key)
+        if hit is not None and now - hit[0] < _STATUS_CACHE_TTL:
+            cached = hit
+    if cached is not None:
+        _, ollama_online, cached_models, ollama_error = cached
+        models = [dict(m) for m in cached_models]
+    else:
+        ollama_online = False
+        ollama_error = ""
+        models = []
+        try:
+            models = fetch_ollama_models(settings["ollama_url"], timeout=1.2)
+            ollama_online = True
+        except ServiceError as exc:
+            ollama_error = exc.message
+        with _STATUS_CACHE_LOCK:
+            _STATUS_CACHE[cache_key] = (time.monotonic(), ollama_online, [dict(m) for m in models], ollama_error)
     for model in models:
         model["vision"] = is_vision_model(model)
     names = [m["name"] for m in models]

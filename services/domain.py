@@ -12,13 +12,13 @@ import hashlib
 import mimetypes
 import re
 import uuid
-from datetime import date, datetime
+from datetime import date
 from typing import Any
 
 from config import AI_MODES, SCHEMA_VERSION
 from services.errors import ValidationError
 from services.parsers.common import clean_multiline, normalize_cell, split_questions
-from services.storage import now_iso, validate_id
+from services.storage import is_safe_image_data_url, now_iso, validate_id
 from services.title_rules import (
     build_title as _compose_title,
     default_title_template,
@@ -78,7 +78,18 @@ def signature_name_list(value: Any) -> list[str]:
 
 
 def _is_signature_image(value: Any) -> bool:
-    return isinstance(value, str) and value.startswith(DATA_IMAGE_PREFIX)
+    return is_safe_image_data_url(value)
+
+
+def _safe_photo_path(value: Any) -> str:
+    """照片路径只能是 images/ 下的规范相对路径，拒绝绝对路径、盘符与 .. 穿越。"""
+    path = _text(value).replace("\\", "/")
+    if not path or path.startswith("/") or re.match(r"^[A-Za-z]:", path):
+        return ""
+    parts = path.split("/")
+    if any(part in ("", ".", "..") for part in parts) or parts[0] != "images":
+        return ""
+    return path
 
 
 def _legacy_signer_id(role: str, index: int, name: str, image: str) -> str:
@@ -90,65 +101,69 @@ def _legacy_signer_id(role: str, index: int, name: str, image: str) -> str:
     return "sg-" + digest.hexdigest()[:16]
 
 
+def _canonical_role_entries(role: str, items: Any) -> list[dict[str, str]]:
+    if not isinstance(items, list):
+        return []
+    seen: set[str] = set()
+    entries: list[dict[str, str]] = []
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        name = _text(item.get("name"))
+        image_raw = item.get("image")
+        image = image_raw.strip() if _is_signature_image(image_raw) else ""
+        if not name and not image:
+            continue
+        signer_id = _text(item.get("id"))
+        if not signer_id or signer_id in seen:
+            base = _legacy_signer_id(role, index, name, image)
+            signer_id = base
+            suffix = 1
+            while signer_id in seen:
+                signer_id = f"{base}-{suffix}"
+                suffix += 1
+        seen.add(signer_id)
+        entries.append({"id": signer_id, "name": name, "image": image})
+    return entries
+
+
+def _legacy_role_entries(source: dict, role: str) -> list[dict[str, str]]:
+    raw_sigs = source.get("signatures") if isinstance(source.get("signatures"), dict) else {}
+    raw_imgs = source.get("signature_images") if isinstance(source.get("signature_images"), dict) else {}
+    sig_val = _text(raw_sigs.get(role))
+    images = signature_image_list(raw_imgs.get(role))
+    if _is_signature_image(sig_val):
+        if not any(_is_signature_image(img) for img in images):
+            images = [sig_val]
+        sig_val = ""
+    names = signature_name_list(sig_val)
+    count = max(len(names), len(images))
+    entries: list[dict[str, str]] = []
+    for index in range(count):
+        name = names[index] if index < len(names) else ""
+        image = images[index] if index < len(images) and _is_signature_image(images[index]) else ""
+        if not name and not image:
+            continue
+        entries.append({"id": _legacy_signer_id(role, index, name, image), "name": name, "image": image})
+    return entries
+
+
 def canonical_signers(meta: Any) -> dict[str, list[dict[str, str]]]:
     """返回各角色按签字人排列的规范记录：``[{id, name, image}]``。
 
-    - 新记录以 ``meta.signers`` 为准（包含尚未手写的待签姓名，此时 image 为空串）；
-    - 只有旧字段 ``signatures`` / ``signature_images`` 时按原下标迁移，姓名不再与图片脱节；
+    - 每个角色独立判断权威来源：``meta.signers[role]`` 含至少一个有效签字人时使用规范记录
+      （包含尚未手写的待签姓名，此时 image 为空串）；该角色缺失/为空/全部无效时，仅对该角色
+      回退迁移旧字段 ``signatures`` / ``signature_images``；
+    - 这样旧缓存页面或只提交部分角色的客户端不会因其他角色已有规范数据而清空旧签名；
     - 对同一份旧数据结果稳定（id 由内容确定性生成），可在每次读取时重复调用。
     """
     source = meta if isinstance(meta, dict) else {}
-    raw = source.get("signers")
+    raw = source.get("signers") if isinstance(source.get("signers"), dict) else {}
     result: dict[str, list[dict[str, str]]] = {}
-    # 空字典等价于“尚未记录任何签字人”（例如 normalize 过的草稿又被旧代码写入旧字段），继续按旧字段迁移；
-    # 只要存在任何非空规范记录就以 meta.signers 为准，不再受可能过时的旧镜像影响。
-    if isinstance(raw, dict) and raw:
-        for role in SIGNATURE_ROLES:
-            items = raw.get(role)
-            if not isinstance(items, list):
-                continue
-            seen: set[str] = set()
-            entries: list[dict[str, str]] = []
-            for index, item in enumerate(items):
-                if not isinstance(item, dict):
-                    continue
-                name = _text(item.get("name"))
-                image_raw = item.get("image")
-                image = image_raw.strip() if _is_signature_image(image_raw) else ""
-                if not name and not image:
-                    continue
-                signer_id = _text(item.get("id"))
-                if not signer_id or signer_id in seen:
-                    base = _legacy_signer_id(role, index, name, image)
-                    signer_id = base
-                    suffix = 1
-                    while signer_id in seen:
-                        signer_id = f"{base}-{suffix}"
-                        suffix += 1
-                seen.add(signer_id)
-                entries.append({"id": signer_id, "name": name, "image": image})
-            if entries:
-                result[role] = entries
-        return result
-
-    raw_sigs = source.get("signatures") if isinstance(source.get("signatures"), dict) else {}
-    raw_imgs = source.get("signature_images") if isinstance(source.get("signature_images"), dict) else {}
     for role in SIGNATURE_ROLES:
-        sig_val = _text(raw_sigs.get(role))
-        images = signature_image_list(raw_imgs.get(role))
-        if _is_signature_image(sig_val):
-            if not any(_is_signature_image(img) for img in images):
-                images = [sig_val]
-            sig_val = ""
-        names = signature_name_list(sig_val)
-        count = max(len(names), len(images))
-        entries = []
-        for index in range(count):
-            name = names[index] if index < len(names) else ""
-            image = images[index] if index < len(images) and _is_signature_image(images[index]) else ""
-            if not name and not image:
-                continue
-            entries.append({"id": _legacy_signer_id(role, index, name, image), "name": name, "image": image})
+        entries = _canonical_role_entries(role, raw.get(role))
+        if not entries:
+            entries = _legacy_role_entries(source, role)
         if entries:
             result[role] = entries
     return result
@@ -358,10 +373,10 @@ def copy_photo_ai_meta(source: dict, target: dict) -> dict:
 
 def _normalize_photo(photo: Any) -> dict | None:
     if isinstance(photo, str):
-        path = photo.strip()
+        path = _safe_photo_path(photo)
         if not path:
             return None
-        filename = path.replace("\\", "/").split("/")[-1]
+        filename = path.split("/")[-1]
         return {
             "id": f"ph_{uuid.uuid4().hex[:10]}",
             "filename": filename,
@@ -371,10 +386,10 @@ def _normalize_photo(photo: Any) -> dict | None:
         }
     if not isinstance(photo, dict):
         return None
-    path = _text(photo.get("path"))
+    path = _safe_photo_path(photo.get("path"))
     if not path:
         return None
-    filename = _text(photo.get("filename")) or path.replace("\\", "/").split("/")[-1]
+    filename = _text(photo.get("filename")) or path.split("/")[-1]
     result = {
         "id": _text(photo.get("id")) or f"ph_{uuid.uuid4().hex[:10]}",
         "filename": filename,
@@ -682,6 +697,10 @@ def normalize_record(record: dict, today: str | None = None) -> dict:
     status = _text(raw_meta.get("status")) or "draft"
     if status not in RECORD_STATUSES:
         status = "draft"
+    if status == "closed":
+        # 闭环不变量：已归档任务必须有 NC，且全部为“接受关闭”；不接受 status=closed 与待评审/驳回并存。
+        if not kept or any(((nc.get("review") or {}).get("decision") or "pending") != "accepted" for nc in kept):
+            raise ValidationError("主任务标记为已归档前，必须所有不符合项均已“接受关闭”。", "closed_requires_all_accepted")
 
     prev_raw = record.get("prev_unclosed_ncs") or []
     prev_record_id = _text(raw_meta.get("prev_record_id"))

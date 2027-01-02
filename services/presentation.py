@@ -74,7 +74,6 @@ def build_document_context(record: dict) -> dict:
     if not prev_ncs and meta.get("prev_record_id"):
         prev_ncs = normalize_prev_ncs([], default_source=meta.get("prev_record_id"))
 
-    item_by_no = {it.get("item_no"): it for it in items}
 
     def link_text(nc: dict) -> str:
         item_no = nc.get("linked_item_no")

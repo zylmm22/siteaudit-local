@@ -30,6 +30,8 @@ def parse_excel(data: bytes) -> tuple[list[dict], list[str], int]:
     if not data:
         raise ParseError("上传的 Excel 文件为空。")
     try:
+        # read_only 模式不暴露 merged_cells（纵向合并影响评分项合并），因此保留完整模式；
+        # 解压体积/压缩比已由 parse_template_file 的 zip 预检在上游限制。
         wb = load_workbook(BytesIO(data), data_only=True, read_only=False)
     except Exception as exc:
         raise ParseError("无法打开 Excel 文件，请确认为 .xlsx / .xlsm 格式（旧版 .xls 请先另存为 .xlsx）。") from exc

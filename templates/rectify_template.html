@@ -994,7 +994,7 @@ const INITIAL_DATA = /*__INITIAL_DATA__*/null;
       const nc = state.ncMap[id];
       const r = state.rects[id];
       const content = hasContent(r);
-      let include = false;
+      let include;
       if (scope === 'all') include = true;
       else if (scope === 'nonempty') include = content;
       else include = !!state.touched[id];
@@ -1180,7 +1180,7 @@ const INITIAL_DATA = /*__INITIAL_DATA__*/null;
   }
   async function loadExternalFile(file) {
     if (!file) return;
-    let text = '';
+    let text;
     try { text = await file.text(); } catch (err) { toast('读取文件失败，请重试。', 'error'); return; }
     try {
       const lower = String(file.name || '').toLowerCase();

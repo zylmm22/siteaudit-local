@@ -16,6 +16,7 @@
         recordFilter: 'all',           // 'all' 全部 | 'draft' 草稿 | 'done' 已完成/已归档 | 'open_nc' 含待闭环 NC
         loading: true,
         loadError: '',
+        templatesLoaded: false,
         importing: false,
         importingMobile: false,
         showNewModal: false,
@@ -83,7 +84,7 @@
     },
     async mounted() {
       await this.load();
-      if (this.startTemplateId) {
+      if (this.startTemplateId && this.templatesLoaded) {
         this.openNew(this.startTemplateId);
         // 通知根组件清除一次性触发参数，避免下次回到工作台时重复弹出新建窗口
         this.$emit('new-modal-consumed');
@@ -97,15 +98,22 @@
       async load() {
         this.loading = true;
         this.loadError = '';
-        try {
-          const [recRes, tplRes] = await Promise.all([SA.API.getRecords(), SA.API.getTemplates()]);
-          this.records = recRes.records || [];
-          this.templates = tplRes || [];
-        } catch (e) {
-          this.loadError = e.message || '加载失败';
-        } finally {
-          this.loading = false;
+        const [recResult, tplResult] = await Promise.allSettled([SA.API.getRecords(), SA.API.getTemplates()]);
+        const errors = [];
+        if (recResult.status === 'fulfilled') {
+          this.records = (recResult.value && recResult.value.records) || [];
+        } else {
+          errors.push('检查记录加载失败：' + ((recResult.reason && recResult.reason.message) || '未知错误'));
         }
+        if (tplResult.status === 'fulfilled') {
+          this.templates = tplResult.value || [];
+          this.templatesLoaded = true;
+        } else {
+          this.templatesLoaded = false;
+          errors.push('模板列表加载失败：' + ((tplResult.reason && tplResult.reason.message) || '未知错误'));
+        }
+        this.loadError = errors.join('；');
+        this.loading = false;
       },
       pct(r) {
         const max = Number(r.max_total_score) || 0;
@@ -113,6 +121,10 @@
         return Math.max(0, Math.min(100, Math.round((Number(r.total_score) || 0) / max * 100)));
       },
       openNew(templateId) {
+        if (!this.templatesLoaded) {
+          this.$root.toast('模板列表尚未加载成功，请点击刷新后重试。', 'error', 4200);
+          return;
+        }
         if (!this.templates.length) {
           this.$root.toast('还没有检查表模板，请先上传一份检查表。', 'warn');
           this.$emit('open-templates');
@@ -138,11 +150,13 @@
       async onPrevFile(e) {
         const file = e.target.files && e.target.files[0];
         if (!file) return;
+        const seq = (this._prevReqSeq = (this._prevReqSeq || 0) + 1);
         this.prevParsing = true;
         this.prevError = '';
         this.prevPreview = null;
         try {
           const preview = await SA.API.parseArchive(file);
+          if (seq !== this._prevReqSeq) return; // 已有更新的文件选择，丢弃过期响应
           this.prevPreview = preview;
           if (!preview.unclosed_count) {
             this.$root.toast('已读取上期归档，其中没有未关闭的不符合项。', 'info');
@@ -150,9 +164,9 @@
             this.$root.toast(`已提取 ${preview.unclosed_count} 项上期未关闭 NC。`, 'success');
           }
         } catch (err) {
-          this.prevError = err.message || '归档解析失败';
+          if (seq === this._prevReqSeq) this.prevError = err.message || '归档解析失败';
         } finally {
-          this.prevParsing = false;
+          if (seq === this._prevReqSeq) this.prevParsing = false;
           e.target.value = '';
         }
       },
@@ -456,7 +470,7 @@
                     <p class="hint">导入上期 JSON / XML 归档，自动筛选未“接受关闭”的 NC，作为本次现场逐条复查的遗留项。</p>
                   </div>
                   <label class="btn small ghost file-btn" role="button" tabindex="0" aria-label="选择上期归档文件（JSON 或 XML）" @keydown.enter.self.prevent="$event.currentTarget.click()" @keydown.space.self.prevent="$event.currentTarget.click()">
-                    <input type="file" accept=".json,.xml" hidden tabindex="-1" @change="onPrevFile">
+                    <input type="file" accept=".json,.xml" hidden tabindex="-1" :disabled="prevParsing" @change="onPrevFile">
                     <sa-icon :name="prevParsing ? 'refresh' : 'upload'" :size="15" :class="{ spin: prevParsing }"/>{{ prevParsing ? '解析中…' : '选择归档' }}
                   </label>
                 </div>

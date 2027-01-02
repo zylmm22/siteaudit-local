@@ -26,7 +26,6 @@ from urllib.parse import quote, urlsplit
 
 from fastapi import Body, FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
@@ -138,10 +137,18 @@ class RecordCreateRequest(BaseModel):
 
 
 async def _read_upload(file: UploadFile, limit: int, label: str) -> bytes:
-    data = await file.read()
-    if len(data) > limit:
-        raise ServiceError(f"{label}过大，上限为 {limit // 1024 // 1024}MB。", 413, "file_too_large")
-    return data
+    """分块读取上传内容，超过上限立即停止，避免先整包读入内存再判断大小。"""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise ServiceError(f"{label}过大，上限为 {limit // 1024 // 1024}MB。", 413, "file_too_large")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _unlink_file_quietly(path: Path) -> None:
@@ -165,6 +172,7 @@ def _enrich_template(template: dict) -> dict:
         ttpl = "" if is_process_template(tname) else default_title_template(tname)
     enriched["template_name"] = tname
     enriched["title_template"] = str(ttpl or "")
+    enriched["revision"] = int(template.get("revision") or 0)
     return enriched
 
 
@@ -184,22 +192,11 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     app.state.https_enabled = False
     app.state.cert_dir = Path(storage.root) / "certs"
     app.state.https_reload_event = None
-    # 局域网访问令牌与 Origin 防跨站保护（本机回环免令牌，非回环手机须带二维码携带的 token）
+    # 局域网访问令牌与 Origin/CORS 防跨站保护：仅“回环客户端 + 本地 Host”免令牌；
+    # 跨源只允许同主机同源或服务自身 HTTP↔HTTPS 端口，CORS 头由中间件按白名单回显。
     auth_token = get_or_create_token(storage.root)
     app.state.auth_token = auth_token
     build_auth_middleware(app, auth_token)
-
-    # 手机 PWA 默认同源；跨端口（HTTP 页面拉取 HTTPS 接口）仅允许本机回环与私有网段来源，禁止任意外网网站跨源读取
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origin_regex=(
-            r"^https?://(?:localhost|127(?:\.\d{1,3}){3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}"
-            r"|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|\[::1\])(?::\d+)?$"
-        ),
-        allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["*"],
-    )
 
     # ------------------------------------------------------------------ 异常处理
     @app.exception_handler(ServiceError)
@@ -341,8 +338,14 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             existing = None
         if existing:
             payload["created_at"] = existing.get("created_at")
+        expected_rev = None
+        if existing and payload.get("revision") not in (None, ""):
+            try:
+                expected_rev = int(payload.get("revision"))
+            except (TypeError, ValueError) as exc:
+                raise ValidationError("模板 revision 格式不正确。") from exc
         template = normalize_template(payload, template_id)
-        saved = storage.save_template(template)
+        saved = storage.save_template(template, expected_revision=expected_rev)
         return _enrich_template(saved)
 
     @app.get("/api/templates/{template_id}", tags=["检查表模板"])
@@ -352,10 +355,16 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
     @app.put("/api/templates/{template_id}", tags=["检查表模板"])
     async def update_template(template_id: str, payload: dict[str, Any] = Body(...)):
         existing = storage.get_template(template_id)
+        expected_rev = None
+        if payload.get("revision") not in (None, ""):
+            try:
+                expected_rev = int(payload.get("revision"))
+            except (TypeError, ValueError) as exc:
+                raise ValidationError("模板 revision 格式不正确。") from exc
         payload["template_id"] = template_id
         payload["created_at"] = existing.get("created_at")
         template = normalize_template(payload, template_id)
-        saved = storage.save_template(template)
+        saved = storage.save_template(template, expected_revision=expected_rev)
         return _enrich_template(saved)
 
     @app.delete("/api/templates/{template_id}", tags=["检查表模板"])
@@ -802,9 +811,20 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         )
 
     async def _collect_form_images(images: list[UploadFile] | None) -> list[tuple[str, bytes]]:
+        uploads = images or []
+        if len(uploads) > 200:
+            raise ServiceError("单次回传照片数量过多（上限 200 张）。", 413, "too_many_images")
         result: list[tuple[str, bytes]] = []
-        for upload in images or []:
+        total = 0
+        for upload in uploads:
             data = await _read_upload(upload, MAX_PHOTO_UPLOAD, "照片")
+            total += len(data)
+            if total > MAX_MOBILE_UPLOAD:
+                raise ServiceError(
+                    f"单次回传照片总大小过大，上限为 {MAX_MOBILE_UPLOAD // 1024 // 1024}MB。",
+                    413,
+                    "files_too_large",
+                )
             result.append((upload.filename or "photo.jpg", data))
         return result
 

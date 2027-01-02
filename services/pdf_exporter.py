@@ -38,6 +38,7 @@ from services.storage import Storage, decode_data_url
 
 _FONT_LOCK = threading.Lock()
 _FONTS: dict | None = None
+WORD_COM_TIMEOUT = max(10, min(600, int(os.environ.get("SITE_AUDIT_WORD_TIMEOUT", "60") or 60)))
 INK = colors.HexColor("#111111")
 MUTED = colors.HexColor("#555555")
 LINE = colors.HexColor("#222222")
@@ -599,7 +600,7 @@ def render_pdf_fallback(record: dict, storage: Storage, output_path: str | Path)
     return output_path
 
 
-def _convert_docx_to_pdf_word(docx_path: Path, pdf_path: Path) -> None:
+def _convert_docx_to_pdf_word(docx_path: Path, pdf_path: Path, holder: dict | None = None) -> None:
     """用独立 Word COM 实例把 DOCX 转 PDF（不调用 docx2pdf，不关闭用户正在使用的 Word）。"""
     import pythoncom  # 延迟导入：非 Windows 环境不加载 COM 依赖
     import win32com.client
@@ -609,6 +610,13 @@ def _convert_docx_to_pdf_word(docx_path: Path, pdf_path: Path) -> None:
     doc = None
     try:
         word = win32com.client.DispatchEx("Word.Application")  # 独立进程，不复用用户已打开的交互实例
+        if holder is not None:
+            try:
+                import win32process
+
+                holder["pid"] = int(win32process.GetWindowThreadProcessId(int(word.Hwnd))[1])
+            except Exception:
+                pass
         try:
             word.Visible = False
         except Exception:
@@ -633,6 +641,49 @@ def _convert_docx_to_pdf_word(docx_path: Path, pdf_path: Path) -> None:
         pythoncom.CoUninitialize()
 
 
+def _terminate_word_pid(pid: int) -> None:
+    """仅终止本次 DispatchEx 启动的独立 Word 进程（超时看门狗使用）。"""
+    try:
+        import psutil
+
+        proc = psutil.Process(int(pid))
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            proc.kill()
+    except Exception:
+        pass
+
+
+def _convert_docx_to_pdf_word_with_timeout(docx_path: Path, pdf_path: Path, timeout: float | None = None) -> None:
+    limit = float(timeout if timeout is not None else WORD_COM_TIMEOUT)
+    holder: dict = {}
+    errors: list[BaseException] = []
+
+    def _run() -> None:
+        try:
+            _convert_docx_to_pdf_word(docx_path, pdf_path, holder)
+        except BaseException as exc:  # noqa: BLE001 - 透传给导出层统一转换错误信息
+            errors.append(exc)
+
+    worker = threading.Thread(target=_run, name="siteaudit-word-export", daemon=True)
+    worker.start()
+    worker.join(limit)
+    if worker.is_alive():
+        pid = holder.get("pid")
+        if isinstance(pid, int) and pid > 0:
+            _terminate_word_pid(pid)
+            worker.join(3)
+        raise ExportError(
+            f"调用本机 Microsoft Word 转换 PDF 超时（超过 {int(limit)} 秒），已中止本次独立 Word 实例。",
+            503,
+            "word_timeout",
+        )
+    if errors:
+        raise errors[0]
+
+
 def export_pdf(
     record: dict,
     storage: Storage,
@@ -655,25 +706,34 @@ def export_pdf(
 
     if engine in ("auto", "word") and sys.platform == "win32":
         docx_path = output_dir / f"{record_id}_pdf_source_{token}.docx"
+        converted = False
         try:
             render_docx(record, storage, docx_path)
-            _convert_docx_to_pdf_word(docx_path, pdf_path)
+            _convert_docx_to_pdf_word_with_timeout(docx_path, pdf_path)
             if pdf_path.exists() and pdf_path.stat().st_size > 0:
+                converted = True
                 return pdf_path, "word-com"
             word_error = "Word 未生成 PDF 文件"
         except Exception as exc:
             word_error = str(exc)
         finally:
-            try:
-                if docx_path.exists():
-                    docx_path.unlink()
-            except OSError:
-                pass
+            for leftover in (docx_path,):
+                try:
+                    if leftover.exists():
+                        leftover.unlink()
+                except OSError:
+                    pass
+            if not converted:
+                try:
+                    if pdf_path.exists():
+                        pdf_path.unlink()
+                except OSError:
+                    pass
         if engine == "word":
             raise ExportError(
                 f"调用本机 Microsoft Word 转换 PDF 失败：{word_error}。请确认已安装并激活 Word，或改用自动/内置排版引擎。",
                 503,
-                "word_pdf_failed",
+                "word_timeout" if "超时" in word_error else "word_pdf_failed",
             )
     elif engine == "word":
         raise ExportError("Word COM 转换仅支持安装了 Microsoft Word 的 Windows 系统；当前环境请使用自动或内置排版引擎。", 503, "word_unavailable")

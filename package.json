@@ -1,0 +1,18 @@
+{
+  "name": "siteaudit-local-dev-tools",
+  "private": true,
+  "version": "0.4.0",
+  "description": "Dev-only lint/test tooling for SiteAudit Local (runtime remains no-Node vanilla Vue 3).",
+  "scripts": {
+    "lint:js": "eslint static/js static/mobile templates/offline_task_template.html templates/rectify_template.html tests/*.mjs",
+    "check:js": "node scripts/check_js_syntax.mjs",
+    "test:js": "node tests/test_p0_mobile_js.mjs && node tests/test_p1_frontend_js.mjs && node tests/test_p2_audit_core.mjs",
+    "verify": "npm run lint:js && npm run check:js && npm run test:js"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.17.0",
+    "eslint-plugin-html": "8.2.1",
+    "globals": "17.15.1"
+  }
+}

@@ -11,11 +11,12 @@
     },
     emits: ['close', 'apply'],
     data() {
-      return { hasStroke: false, drawing: false, ctx: null, last: null };
+      return { hasStroke: false, drawing: false, ctx: null, last: null, cleared: false, canvasToken: 0 };
     },
     watch: {
       open(val) {
         if (val) this.$nextTick(() => this.initCanvas());
+        else this.canvasToken += 1; // 关闭后使尚未完成的底稿 onload 失效，避免画到下一次打开的签字人画布
       },
     },
     methods: {
@@ -35,11 +36,13 @@
         this.ctx = ctx;
         this.hasStroke = false;
         this.drawing = false;
-        // 已有签名图作为底稿，可继续修改
+        this.cleared = false;
+        const token = (this.canvasToken = (this.canvasToken || 0) + 1);
+        // 已有签名图作为底稿，可继续修改；仅当仍处于同一次打开且未被清除时绘制
         if (this.initial && this.initial.indexOf('data:') === 0) {
           const img = new Image();
           img.onload = () => {
-            if (!this.ctx) return;
+            if (!this.ctx || token !== this.canvasToken || this.cleared) return;
             const w = rect.width;
             const h = rect.height;
             const scale = Math.min(w / img.width, h / img.height);
@@ -90,16 +93,19 @@
         this.ctx.clearRect(0, 0, canvas.width, canvas.height);
         this.ctx.restore();
         this.hasStroke = false;
+        this.cleared = true; // 明确清除旧底稿：未重新落笔时“应用签名”不得把旧签名原样写回
       },
       apply() {
         if (!this.hasStroke) {
-          if (this.initial) this.$emit('apply', this.initial);
+          if (this.initial && !this.cleared) this.$emit('apply', this.initial);
           return;
         }
         const canvas = this.$refs.canvas;
         const out = document.createElement('canvas');
-        out.width = 560;
-        out.height = 180;
+        // 按画布实际宽高比导出（仅限制最大宽度），避免把宽屏/窄屏画布压扁变形。
+        const scale = Math.min(1, 1200 / Math.max(1, canvas.width));
+        out.width = Math.max(1, Math.round(canvas.width * scale));
+        out.height = Math.max(1, Math.round(canvas.height * scale));
         const octx = out.getContext('2d');
         octx.drawImage(canvas, 0, 0, out.width, out.height);
         this.$emit('apply', out.toDataURL('image/png'));
@@ -124,7 +130,7 @@
             <button type="button" class="btn ghost" @click="clear"><sa-icon name="rotate-ccw"/>清除重写</button>
             <div class="foot-right">
               <button type="button" class="btn ghost" @click="$emit('close')">取消</button>
-              <button type="button" class="btn primary" :disabled="!hasStroke && !initial" @click="apply"><sa-icon name="check"/>应用签名</button>
+              <button type="button" class="btn primary" :disabled="!hasStroke && (!initial || cleared)" @click="apply"><sa-icon name="check"/>应用签名</button>
             </div>
           </div>
         </div>

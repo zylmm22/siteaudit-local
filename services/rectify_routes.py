@@ -48,17 +48,34 @@ def build_rectify_router(storage: Storage) -> APIRouter:
         storage.get_record(record_id)  # 校验记录存在
         if not files:
             raise ValidationError("请至少选择一份整改回执文件（.json / .xml）。")
+        if len(files) > 50:
+            raise ServiceError("单次导入的整改回执数量过多（上限 50 份）。", 413, "too_many_files")
         payload: list[tuple[str, bytes]] = []
+        total = 0
         for upload in files:
             filename = upload.filename or "receipt.json"
-            data = await upload.read()
-            if len(data) > MAX_RECEIPT_UPLOAD:
+            chunks: list[bytes] = []
+            size = 0
+            while True:
+                chunk = await upload.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_RECEIPT_UPLOAD:
+                    raise ServiceError(
+                        f"整改回执 {filename} 过大，单个文件上限为 {MAX_RECEIPT_UPLOAD // 1024 // 1024}MB。",
+                        413,
+                        "file_too_large",
+                    )
+                chunks.append(chunk)
+            total += size
+            if total > MAX_RECEIPT_UPLOAD * 2:
                 raise ServiceError(
-                    f"整改回执 {filename} 过大，单个文件上限为 {MAX_RECEIPT_UPLOAD // 1024 // 1024}MB。",
+                    f"单次导入的整改回执总大小过大，上限为 {MAX_RECEIPT_UPLOAD * 2 // 1024 // 1024}MB。",
                     413,
-                    "file_too_large",
+                    "files_too_large",
                 )
-            payload.append((filename, data))
+            payload.append((filename, b"".join(chunks)))
         return merge_receipts(storage, record_id, payload)
 
     return router

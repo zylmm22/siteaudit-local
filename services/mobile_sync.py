@@ -23,8 +23,10 @@ from config import MAX_MOBILE_UPLOAD
 from services.domain import (
     DATA_IMAGE_PREFIX,
     SIGNATURE_ROLES,
+    _next_nc_id,
     canonical_signers,
     copy_photo_ai_meta,
+    nc_prefix,
     normalize_record,
     signature_image_list,
     signature_name_list,
@@ -342,6 +344,32 @@ def _collect_existing_photos(record: dict) -> list[dict]:
     return result
 
 
+def _merge_photo_lists(existing_photos, incoming_photos, removed_ids: set[str] | None) -> list[dict]:
+    """并集合并照片：保留 PC 现有及后补照片，只移除手机显式标记删除的 id，再追加手机新增照片。"""
+    removed = removed_ids or set()
+    merged: list[dict] = []
+    seen: set[str] = set()
+    for photo in existing_photos or []:
+        if not isinstance(photo, dict):
+            continue
+        pid = str(photo.get("id") or "")
+        if pid and (pid in removed or pid in seen):
+            continue
+        merged.append(copy.deepcopy(photo))
+        if pid:
+            seen.add(pid)
+    for photo in incoming_photos or []:
+        if not isinstance(photo, dict):
+            continue
+        pid = str(photo.get("id") or "")
+        if pid and (pid in removed or pid in seen):
+            continue
+        merged.append(copy.deepcopy(photo))
+        if pid:
+            seen.add(pid)
+    return merged
+
+
 def _merge_into_existing(
     existing: dict,
     work: dict,
@@ -351,6 +379,7 @@ def _merge_into_existing(
     baseline: dict | None = None,
     manifest: dict | None = None,
     sig_images_field_present: bool = False,
+    removed_photo_ids: set[str] | None = None,
 ) -> dict:
     """以 PC 当前记录为基底，只合并手机端拥有且可编辑的字段。
 
@@ -380,38 +409,52 @@ def _merge_into_existing(
 
     # 3) 合并当前 NC：手机负责的描述/责任/期限/整改前照片合并进 PC 卡片，保留 PC 整改与评审四字段/review
     ex_ncs = [nc for nc in (existing.get("nc_records") or []) if isinstance(nc, dict)]
-    ex_by_nc_id = {str(nc.get("nc_id")): nc for nc in ex_ncs}
+    ex_by_nc_id = {str(nc.get("nc_id")): nc for nc in ex_ncs if nc.get("nc_id")}
+    ex_by_key: dict[tuple, dict] = {}
+    for ex_nc in ex_ncs:
+        key = (ex_nc.get("linked_item_no"), ex_nc.get("linked_sub_id") or "")
+        if key != (None, "") and key not in ex_by_key:
+            ex_by_key[key] = ex_nc
     used_ex_ids: set[str] = set()
+    allocated_ids: set[str] = {str(nc.get("nc_id")) for nc in ex_ncs if nc.get("nc_id")}
     merged_ncs: list[dict] = []
 
     for m_nc in work.get("nc_records") or []:
         m_id = str(m_nc.get("nc_id") or "")
-        ex = ex_by_nc_id.get(m_id) if m_id not in used_ex_ids else None
-        if ex is None:
-            key = (m_nc.get("linked_item_no"), m_nc.get("linked_sub_id") or "")
-            ex = next(
-                (
-                    c for c in ex_ncs
-                    if str(c.get("nc_id")) not in used_ex_ids
-                    and (c.get("linked_item_no"), c.get("linked_sub_id") or "") == key
-                    and key != (None, "")
-                ),
-                None,
-            )
+        key = (m_nc.get("linked_item_no"), m_nc.get("linked_sub_id") or "")
+        ex = None
+        # 只有“编号相同且关联子项也相同”才视为同一张 NC；编号碰撞但关联不同绝不能复用/改绑 PC 卡片。
+        if m_id:
+            candidate = ex_by_nc_id.get(m_id)
+            if candidate is not None and str(candidate.get("nc_id")) not in used_ex_ids:
+                candidate_key = (candidate.get("linked_item_no"), candidate.get("linked_sub_id") or "")
+                if candidate_key == key:
+                    ex = candidate
+        if ex is None and key != (None, ""):
+            candidate = ex_by_key.get(key)
+            if candidate is not None and str(candidate.get("nc_id")) not in used_ex_ids:
+                ex = candidate
         if ex is not None:
             used_ex_ids.add(str(ex.get("nc_id")))
             base = copy.deepcopy(ex)
-            for field_name in ("linked_item_no", "linked_sub_id", "severity", "description", "resp_dept", "resp_person", "due_date", "photos_before"):
+            for field_name in ("linked_item_no", "linked_sub_id", "severity", "description", "resp_dept", "resp_person", "due_date"):
                 base[field_name] = copy.deepcopy(m_nc.get(field_name))
+            base["photos_before"] = _merge_photo_lists(ex.get("photos_before"), m_nc.get("photos_before"), removed_photo_ids)
             base["ai_ocr_note"] = m_nc.get("ai_ocr_note") or ex.get("ai_ocr_note", "")
             base["ai_vision_note"] = m_nc.get("ai_vision_note") or ex.get("ai_vision_note", "")
             merged_ncs.append(base)
         else:
-            # 手机上新建、PC 上尚不存在的 NC 卡片：保留手机提交的新卡片（含其整改后照片若已填写）
-            rect = m_nc.get("rectification")
+            # 手机上新建、PC 上不存在的 NC：若编号与 PC 现有卡片碰撞（或为空/重复），重新分配编号。
+            new_nc = copy.deepcopy(m_nc)
+            result_ids = {str(n.get("nc_id")) for n in merged_ncs if n.get("nc_id")}
+            if not m_id or m_id in allocated_ids or m_id in result_ids:
+                new_nc["nc_id"] = _next_nc_id(nc_prefix(record_id), allocated_ids)
+            else:
+                allocated_ids.add(m_id)
+            rect = new_nc.get("rectification")
             if isinstance(rect, dict):
                 _materialize_photo_list(rect.get("photos_after"), storage, record_id, lookup, ex_photos_all)
-            merged_ncs.append(copy.deepcopy(m_nc))
+            merged_ncs.append(new_nc)
 
     # PC 端后补/后建且不在手机回传里的 NC：保留，交给 normalize_record 处理已非不符合子项的空白卡片
     for ex in ex_ncs:
@@ -439,7 +482,12 @@ def _merge_into_existing(
         if match_idx is not None:
             used_prev_idx.add(match_idx)
             base_p = copy.deepcopy(ex_prev_list[match_idx])
-            base_p["onsite_review"] = copy.deepcopy(m_prev.get("onsite_review"))
+            if isinstance(onsite, dict):
+                merged_on = copy.deepcopy(onsite)
+                ex_onsite = ex_prev_list[match_idx].get("onsite_review")
+                ex_on_photos = ex_onsite.get("photos") if isinstance(ex_onsite, dict) else []
+                merged_on["photos"] = _merge_photo_lists(ex_on_photos, onsite.get("photos"), removed_photo_ids)
+                base_p["onsite_review"] = merged_on
             merged_prev.append(base_p)
         else:
             merged_prev.append(copy.deepcopy(m_prev))
@@ -541,6 +589,8 @@ def _save_record_with_photos(raw: dict, storage: Storage, lookup: Callable[[str]
     raw_manifest = raw_meta_in.get("signature_manifest")
     manifest = raw_manifest if isinstance(raw_manifest, dict) and isinstance(raw_meta_in.get("signers"), dict) else None
     legacy_field_present = isinstance(raw_meta_in.get("signature_images"), dict)
+    raw_removed = raw_meta_in.get("removed_photo_ids")
+    removed_photo_ids = {str(x) for x in raw_removed if isinstance(x, str) and x.strip()} if isinstance(raw_removed, list) else set()
 
     # 先做结构校验与规范化（不写图片），避免无效记录落垃圾文件
     work_raw = copy.deepcopy(raw)
@@ -601,6 +651,7 @@ def _save_record_with_photos(raw: dict, storage: Storage, lookup: Callable[[str]
                 baseline,
                 manifest=manifest,
                 sig_images_field_present=legacy_field_present,
+                removed_photo_ids=removed_photo_ids,
             )
 
         record = normalize_record(merged)
@@ -713,4 +764,6 @@ def sync_result_payload(record: dict, action: str) -> dict:
         "action": action,
         "record_id": record["meta"]["record_id"],
         "summary": summarize_record(record),
+        # 返回服务端权威签字人记录与新的合并基线：手机端首次回传后据此刷新基线，才能继续补签/重签/清除。
+        "record": with_signature_baseline(record),
     }

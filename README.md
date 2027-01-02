@@ -127,14 +127,25 @@
   - **AI 默认值**：`SITE_AUDIT_OLLAMA_URL`（仅允许回环地址）、`SITE_AUDIT_VISION_MODEL`（日常推荐直接在 PC 端“AI 设置”中调整）
   - **API 文档**：<http://127.0.0.1:8000/api/docs>（AI 相关接口：`/api/ai/status`、`/api/ai/settings`、`/api/ai/analyze`）
 
-  #### 运行自动化测试
+  #### 运行自动化测试与质量门禁
 
   ```powershell
+  # 运行时仍不需要 Node；以下仅开发/测试使用
   .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-  .\.venv\Scripts\python.exe -m pytest -q
+  .\.venv\Scripts\python.exe -m ruff check app.py config.py services scripts tests
+  .\.venv\Scripts\python.exe -m pytest -q --junitxml=pytest-results.xml
+  .\.venv\Scripts\python.exe scripts\check_test_results.py pytest-results.xml --min-passed 97 --max-skipped 50
+
+  # 前端 lint / 语法检查 / 纯 JS 回归（ESLint 为 devDependency，不影响离线运行）
+  npm ci
+  npm run verify
   ```
 
-  > 覆盖第 1~4 阶段及修复包全链路测试（包含离线 Mock 与真实 RapidOCR 集成测试 `test_ai_service.py`、整改闭环测试 `test_rectify.py` 及修复回归 `test_fixes_phase4_1.py`）。若根目录样例 PDF 被移走，依赖该样例的旧解析用例会自动 skip。
+  - `requirements.txt` 已精确锁定直接依赖，`requirements.lock.txt` 锁定完整传递环境；`npm ci` 使用 `package-lock.json`。
+  - CI 配置见 `.github/workflows/ci.yml`：Ruff、pytest、通过/跳过基线门禁、ESLint、JS 语法检查与 Node 回归。
+  - 覆盖 P0/P1/P2 回归测试、离线 Mock、真实 RapidOCR 集成测试、整改闭环与导出。若根目录样例 PDF 缺失，依赖样例的旧解析用例会自动 skip；`check_test_results.py` 会防止通过数下降或 skip 静默增加。
+
+  > 共享前端核心规则位于 `static/js/audit-core.js`（PC / 手机 PWA / 离线单文件共用），`record-editor.js` 的 AI 与手机联动逻辑拆分为 `record-editor-ai.js` / `record-editor-mobile.js` 两个方法混入。
 
   </details>
 

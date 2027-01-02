@@ -10,93 +10,16 @@
     { key: 'auditee', label: '被检查人' },
   ];
   M.DATA_IMG = DATA_IMG;
+  const CORE = window.SiteAuditCore;
+  if (!CORE) throw new Error('SiteAuditCore 未加载：请确认 audit-core.js 在 mobile-utils.js 之前引入。');
+  M.isDataImage = CORE.isSafeImage;
+  M.newSignerId = CORE.newSignerId;
+  M.signatureNames = CORE.signatureNames;
+  M.signatureImageList = CORE.signatureImageList;
+  M.signersFromLegacy = CORE.signersFromLegacy;
+  M.ensureSigners = CORE.ensureSigners;
+  M.syncLegacySignatures = CORE.syncLegacySignatures;
 
-  M.isDataImage = function (value) {
-    return typeof value === 'string' && value.indexOf(DATA_IMG) === 0;
-  };
-
-  M.newSignerId = function () {
-    const rand = Math.random().toString(36).slice(2, 10);
-    return 'sg-' + Date.now().toString(36) + rand;
-  };
-  M.signatureNames = function (value) {
-    const text = typeof value === 'string' && !M.isDataImage(value) ? value.trim() : '';
-    return text ? text.split(/[、,，;；\n]+/).map((name) => name.trim()).filter(Boolean) : [];
-  };
-  M.signatureImageList = function (value) {
-    const values = Array.isArray(value) ? value : (typeof value === 'string' ? [value] : []);
-    return values.map((image) => (M.isDataImage(image) ? image : ''));
-  };
-  // 旧缓存/旧任务没有 meta.signers：按旧姓名文本与图片下标迁移成带 id 的签字人记录。
-  M.signersFromLegacy = function (meta) {
-    const result = {};
-    M.ROLES.forEach((role) => {
-      const text = (((meta || {}).signatures || {})[role.key]);
-      const legacy = M.isDataImage(text) ? [text] : [];
-      const raw = (((meta || {}).signature_images || {})[role.key]);
-      const stored = Array.isArray(raw) ? raw.slice() : (typeof raw === 'string' ? [raw] : []);
-      const images = (stored.some(M.isDataImage) ? stored : legacy).map((img) => (M.isDataImage(img) ? img : ''));
-      const names = M.signatureNames(text);
-      const count = Math.max(names.length, images.length);
-      const entries = [];
-      for (let i = 0; i < count; i += 1) {
-        const name = names[i] || '';
-        const image = images[i] || '';
-        if (name || image) entries.push({ id: M.newSignerId(), name, image });
-      }
-      if (entries.length) result[role.key] = entries;
-    });
-    return result;
-  };
-  M.ensureSigners = function (meta) {
-    if (!meta || typeof meta !== 'object') return {};
-    if (!meta.signers || typeof meta.signers !== 'object' || Array.isArray(meta.signers)) {
-      meta.signers = M.signersFromLegacy(meta);
-    }
-    const seen = new Set();
-    M.ROLES.forEach((role) => {
-      const list = Array.isArray(meta.signers[role.key]) ? meta.signers[role.key] : [];
-      const clean = [];
-      list.forEach((item) => {
-        if (!item || typeof item !== 'object') return;
-        const name = typeof item.name === 'string' ? item.name.trim() : '';
-        const image = M.isDataImage(item.image) ? item.image : '';
-        if (!name && !image) return;
-        let id = typeof item.id === 'string' ? item.id.trim() : '';
-        if (!id || seen.has(id)) id = M.newSignerId();
-        seen.add(id);
-        clean.push({ id, name, image });
-      });
-      // 渲染期会反复调用本函数（computed/render）：内容未变时绝不回写响应式对象，否则触发无限重渲染。
-      if (clean.length) {
-        const same = Array.isArray(meta.signers[role.key]) && clean.length === list.length &&
-          clean.every((entry, index) => entry.id === list[index].id && entry.name === list[index].name && entry.image === list[index].image);
-        if (!same) meta.signers[role.key] = clean;
-      } else if (Object.prototype.hasOwnProperty.call(meta.signers, role.key)) {
-        delete meta.signers[role.key];
-      }
-    });
-    return meta.signers;
-  };
-  // 旧字段镜像：旧缓存页面或没有签字人清单的旧任务回传时仍能识别姓名、图片与清除操作。
-  M.syncLegacySignatures = function (meta) {
-    if (!meta || typeof meta !== 'object') return;
-    const signers = M.ensureSigners(meta);
-    const signatures = {};
-    const imagesMap = {};
-    M.ROLES.forEach((role) => {
-      const entries = signers[role.key] || [];
-      signatures[role.key] = entries.filter((e) => e.name).map((e) => e.name).join('、');
-      let lastSigned = -1;
-      entries.forEach((entry, index) => { if (entry.image) lastSigned = index; });
-      if (lastSigned >= 0) {
-        const images = entries.slice(0, lastSigned + 1).map((entry) => entry.image || '');
-        imagesMap[role.key] = images.length === 1 ? images[0] : images;
-      }
-    });
-    meta.signatures = signatures;
-    meta.signature_images = imagesMap;
-  };
   M.signatureEntries = function (record, role) {
     const meta = (record && record.meta) || {};
     const entries = M.ensureSigners(meta)[role.key] || [];
@@ -113,38 +36,14 @@
     return M.signatureEntries(record, role);
   };
   M.nextSignature = function (record, role) {
-    const meta = (record && record.meta) || {};
-    const list = M.ensureSigners(meta)[role.key] || [];
-    // 先补已录姓名但未手写的待签位；手机新增且未命名时再用全新 id，绝不按数组长度复用位置。
-    const pending = list.find((entry) => !entry.image);
-    if (pending) {
-      return { id: pending.id, role: role.key, roleLabel: role.label, index: M.signatureEntries(record, role).length, name: pending.name || '', image: '', isNew: false };
-    }
-    return { id: M.newSignerId(), role: role.key, roleLabel: role.label, index: M.signatureEntries(record, role).length, name: '', image: '', isNew: true };
+    const base = CORE.nextSignature((record && record.meta) || {}, role.key, role.label);
+    return Object.assign({}, base, { index: M.signatureEntries(record, role).length });
   };
   M.applySignerImage = function (record, roleKey, signerId, dataUrl) {
-    const meta = (record && record.meta) || {};
-    const signers = M.ensureSigners(meta);
-    const list = signers[roleKey] || (signers[roleKey] = []);
-    let entry = list.find((item) => item.id === signerId);
-    if (!entry) {
-      entry = { id: signerId || M.newSignerId(), name: '', image: '' };
-      list.push(entry);
-    }
-    entry.image = dataUrl;
-    M.syncLegacySignatures(meta);
-    return entry;
+    return CORE.applySignerImage((record && record.meta) || {}, roleKey, signerId, dataUrl);
   };
   M.clearSignerImage = function (record, roleKey, signerId) {
-    const meta = (record && record.meta) || {};
-    const signers = M.ensureSigners(meta);
-    const list = signers[roleKey] || [];
-    const index = list.findIndex((item) => item.id === signerId);
-    if (index < 0) return;
-    if (list[index].name) list[index].image = ''; // 已录姓名的保留为待签位
-    else list.splice(index, 1); // 现场新增的未命名签名清除后不保留空位
-    if (!list.length) delete signers[roleKey];
-    M.syncLegacySignatures(meta);
+    return CORE.clearSignerImage((record && record.meta) || {}, roleKey, signerId);
   };
   M.signatureGroups = function (record) {
     return M.ROLES.map((role) => ({
@@ -159,19 +58,54 @@
   };
 
   const TOKEN_KEY = 'siteaudit_mobile_token';
-  M.getAuthToken = function () {
-    try { return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; }
+  const TOKEN_MAP_KEY = 'siteaudit_mobile_tokens_v1';
+  function normalizeOrigin(origin) {
+    try { return new URL(String(origin || window.location.origin)).origin; } catch (e) { return ''; }
+  }
+  function readTokenMap() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(TOKEN_MAP_KEY) || '{}');
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    } catch (e) { return {}; }
+  }
+  // 令牌按来源隔离：只发送给当前页面同源或曾明确为该来源保存过令牌的 PC，绝不把 A 来源的令牌带给任意新来源。
+  M.getAuthToken = function (origin) {
+    const target = normalizeOrigin(origin || window.location.origin);
+    if (!target) return '';
+    const map = readTokenMap();
+    if (typeof map[target] === 'string' && map[target]) return map[target];
+    if (target === window.location.origin) {
+      try { return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; }
+    }
+    return '';
   };
-  M.setAuthToken = function (token) {
+  M.setAuthToken = function (token, origin) {
     const t = String(token || '').trim();
-    if (!t) return;
-    try { sessionStorage.setItem(TOKEN_KEY, t); localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* 隐私模式忽略 */ }
+    const target = normalizeOrigin(origin || window.location.origin);
+    if (!t || !target) return;
+    const map = readTokenMap();
+    map[target] = t;
+    try { localStorage.setItem(TOKEN_MAP_KEY, JSON.stringify(map)); } catch (e) { /* 隐私模式忽略 */ }
+    if (target === window.location.origin) {
+      try { sessionStorage.setItem(TOKEN_KEY, t); localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* 隐私模式忽略 */ }
+    }
   };
-  M.authHeaders = function (extra) {
+  M.authHeaders = function (extra, origin) {
     const headers = Object.assign({}, extra || {});
-    const token = M.getAuthToken();
+    const token = M.getAuthToken(origin || window.location.origin);
     if (token) headers['X-SiteAudit-Token'] = token;
     return headers;
+  };
+
+  // 显式删除的照片 id 随回传带给 PC；PC 只移除这些 id，不再用“手机列表里没有”推断删除（避免误删 PC 后补照片）。
+  M.markPhotoRemoved = function (meta, photoId) {
+    if (!meta || typeof meta !== 'object' || !photoId) return;
+    const list = Array.isArray(meta.removed_photo_ids) ? meta.removed_photo_ids.slice() : [];
+    if (list.indexOf(photoId) < 0) list.push(photoId);
+    meta.removed_photo_ids = list;
+  };
+  M.clearRemovedPhotoIds = function (meta) {
+    if (meta && typeof meta === 'object') delete meta.removed_photo_ids;
   };
 
   M.pad = function (n) {
@@ -234,31 +168,9 @@
     return M.buildTitle(meta.title_prefix || '', meta.template_name || '', meta.title_template || '');
   };
 
-  M.ncPrefix = function (recordId) {
-    const rid = String(recordId || '');
-    if (rid.indexOf('GCJL-') === 0) return rid.slice(5);
-    return rid.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'LOCAL';
-  };
+  M.ncPrefix = CORE.ncPrefix;
+  M.nextNcId = CORE.nextNcId;
 
-  M.nextNcId = function (recordId, existingIds) {
-    const prefix = M.ncPrefix(recordId);
-    const re = new RegExp('^NC-' + prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '-(\\d+)$');
-    let max = 0;
-    (existingIds || []).forEach((id) => {
-      const m = re.exec(id || '');
-      if (m) max = Math.max(max, Number(m[1]));
-    });
-    const used = new Set(existingIds || []);
-    let seq = max + 1;
-    let candidate = `NC-${prefix}-${String(seq).padStart(2, '0')}`;
-    while (used.has(candidate)) {
-      seq += 1;
-      candidate = `NC-${prefix}-${String(seq).padStart(2, '0')}`;
-    }
-    return candidate;
-  };
-
-  /** 与 PC 端 services/domain.py::_is_untouched_nc 保持一致 */
   M.isUntouchedNc = function (nc) {
     if (!nc) return false;
     const rect = nc.rectification || {};
@@ -347,7 +259,7 @@
     try {
       src = await decodeImage(file);
     } catch (e) {
-      throw new Error('无法读取该图片，请使用 JPG / PNG 等常见格式');
+      throw new Error('无法读取该图片，请使用 JPG / PNG 等常见格式', { cause: e });
     }
     const w = src.width || src.naturalWidth;
     const h = src.height || src.naturalHeight;
@@ -372,7 +284,7 @@
   M.decodeQrImage = async function (file) {
     if (typeof window.jsQR !== 'function') throw new Error('二维码识别库未加载');
     let src;
-    try { src = await decodeImage(file); } catch (e) { throw new Error('无法读取二维码图片'); }
+    try { src = await decodeImage(file); } catch (e) { throw new Error('无法读取二维码图片', { cause: e }); }
     const w = src.width || src.naturalWidth;
     const h = src.height || src.naturalHeight;
     const scale = Math.min(1, 1200 / Math.max(w, h));

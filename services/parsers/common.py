@@ -194,7 +194,9 @@ def _is_summary_row(item_no: str, item_text: str) -> bool:
         return True
     if any(k in txt for k in ("检查得分：", "检查得分:", "合计得分", "总得分")):
         return True
-    if no in ("合计", "小计", "总分", "总计"):
+    if txt.startswith(("自评分", "合计得分", "总得分", "评分规则表", "评分规则：", "评分规则:")):
+        return True
+    if no in ("合计", "小计", "总分", "总计", "自评分"):
         return True
     return False
 
@@ -349,6 +351,16 @@ def infer_default_max_score(rows: list[list[str]], header_idx: int, mapping: dic
             v = int(m.group(1))
             if 1 <= v <= 100:
                 return v
+    # 真实调查表常见的逐行量表：0=无相应计划…、1=有计划…、4=完全实施…、N/A=不适用。
+    # 至少出现 3 个不同档位且包含 0 档时，取最大档位作为默认满分，避免把 0–4 分量表静默当成 5 分。
+    scale_values: set[int] = set()
+    for text in texts:
+        for m in re.finditer(r"(?<![\d.])(\d{1,3})\s*[=＝]\s*\S", text):
+            v = int(m.group(1))
+            if 0 <= v <= 100:
+                scale_values.add(v)
+    if len(scale_values) >= 3 and 0 in scale_values and max(scale_values) > 0:
+        return max(scale_values)
     return 5
 
 
@@ -477,9 +489,14 @@ def rows_to_items(
             continue
         if _is_summary_row(item_no_raw, item_text_raw):
             continue
+        if not has_numeric_no and not numeric_score and _is_note_text(item_text_raw):
+            # 表尾“评分规则表/说明/备注”等注释行不是检查题，也不能被当成上一题的续行。
+            continue
 
         # 3) 续行：仅当没有独立数字序号、没有独立数字分值，且合并开关打开时，并入上一条评分项
         if merge_continuations and FIELD_ITEM_NO in mapping and not item_no_raw.strip() and records and not numeric_score:
+            if _is_note_text(item_text_raw) or _is_summary_row(item_no_raw, item_text_raw):
+                continue
             cont_lines = unwrap_pdf_lines(item_text_raw) if unwrap_pdf else clean_multiline(item_text_raw)
             cont_texts = split_questions(cont_lines)
             if cont_texts:

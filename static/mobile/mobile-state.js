@@ -1,8 +1,7 @@
 /* SiteAudit Local · 手机端应用状态、任务拉取与 IndexedDB 自动保存 */
 (function () {
   const M = window.SiteAuditMobile;
-  const U = M;
-  const DB = window.SiteAuditDB;
+    const DB = window.SiteAuditDB;
 
   M.options = {
     data() {
@@ -137,7 +136,7 @@
           const params = new URLSearchParams(window.location.search);
           const tokenParam = (params.get('token') || '').trim();
           if (tokenParam) {
-            M.setAuthToken(tokenParam);
+            M.setAuthToken(tokenParam, window.location.origin);
             try {
               const cleanUrl = new URL(window.location.href);
               cleanUrl.searchParams.delete('token');
@@ -174,10 +173,10 @@
         if (!text) throw new Error('请输入任务链接或记录编号');
         if (/^https?:\/\//i.test(text)) {
           let u;
-          try { u = new URL(text); } catch (e) { throw new Error('链接格式不正确'); }
+          try { u = new URL(text); } catch (e) { throw new Error('链接格式不正确', { cause: e }); }
           let task = u.searchParams.get('task') || '';
           const linkToken = (u.searchParams.get('token') || '').trim();
-          if (linkToken) M.setAuthToken(linkToken);
+          if (linkToken) M.setAuthToken(linkToken, u.origin);
           if (!task) {
             const m = /\/api\/mobile\/task\/([^/?#]+)/.exec(u.pathname);
             if (m) task = decodeURIComponent(m[1]);
@@ -236,9 +235,9 @@
           const base = String(origin || window.location.origin).replace(/\/$/, '');
           let resp;
           try {
-            resp = await fetch(base + '/api/mobile/task/' + encodeURIComponent(taskId), { cache: 'no-store', headers: M.authHeaders() });
+            resp = await fetch(base + '/api/mobile/task/' + encodeURIComponent(taskId), { cache: 'no-store', headers: M.authHeaders(null, base) });
           } catch (e) {
-            throw new Error('无法连接 PC');
+            throw new Error('无法连接 PC', { cause: e });
           }
           if (!resp.ok) {
             let msg = resp.status === 401 ? '缺少或失效的访问令牌：请扫描 PC 端最新的手机二维码进入。' : '获取任务失败（HTTP ' + resp.status + '）';
@@ -256,7 +255,8 @@
           const existing = await DB.getTaskRow(taskId).catch(() => null);
           if (opts.auto && existing) {
             await this.openCached(taskId);
-            this.toast('无法连接 PC，已打开本机缓存任务。', 'warn', 4200);
+            const photoAbort = e && e.message && e.message.indexOf('现场照片未能下载') >= 0;
+            this.toast(photoAbort ? e.message : '无法连接 PC，已打开本机缓存任务。', 'warn', photoAbort ? 6200 : 4200);
           } else {
             this.connectError = '无法获取任务：' + (e.message || '网络错误') + '。请确认手机与 PC 在同一 Wi-Fi / 热点、PC 服务已启动，且 HTTPS 证书已信任。';
             this.connectOpen = true;
@@ -270,13 +270,13 @@
       async fetchServerRecordData(raw, origin) {
         const record = M.clone(raw);
         if (!record.meta || !record.meta.record_id) throw new Error('PC 返回的数据缺少记录编号');
-        const rid = record.meta.record_id;
         // PC 下发已带规范签字人记录（meta.signers）与 meta.signature_manifest；旧服务器/旧任务则就地迁移。
         M.ensureSigners(record.meta);
         record.nc_records = record.nc_records || [];
         record.prev_unclosed_ncs = record.prev_unclosed_ncs || [];
         const photos = [];
         const usedNames = new Set();
+        const failedPhotos = [];
 
         const pullPhoto = async (photo, ncId, kind) => {
           if (!photo) return null;
@@ -292,11 +292,14 @@
             if (rel.indexOf('images/') === 0) rel = rel.slice(7);
             const url = origin.replace(/\/$/, '') + '/media/' + rel.split('/').map(encodeURIComponent).join('/');
             try {
-              const resp = await fetch(url, { cache: 'no-store', headers: M.authHeaders() });
+              const resp = await fetch(url, { cache: 'no-store', headers: M.authHeaders(null, origin) });
               if (resp.ok) blob = await resp.blob();
             } catch (e) { blob = null; }
           }
-          if (!blob) return null;
+          if (!blob) {
+            failedPhotos.push(photo.filename || photo.id || '未命名照片');
+            return null;
+          }
           const pathBase = photo.path ? String(photo.path).replace(/\\/g, '/').split('/').pop() : '';
           let filename = M.safeFilename(pathBase || photo.filename || ((photo.id || M.uid('ph_')) + '.jpg'), 'photo.jpg');
           if (!/\.(jpe?g|png|webp|bmp|gif)$/i.test(filename)) filename += '.jpg';
@@ -331,6 +334,10 @@
             if (meta) kept.push(meta);
           }
           p.onsite_review.photos = kept;
+        }
+        if (failedPhotos.length) {
+          // 不能带着“缺照片”的任务继续离线：否则回传合并时会把 PC 上这些照片引用静默删掉。
+          throw new Error('有 ' + failedPhotos.length + ' 张现场照片未能下载（' + failedPhotos.slice(0, 3).join('、') + (failedPhotos.length > 3 ? ' 等' : '') + '），已取消缓存以免回传时丢失 PC 照片，请检查网络后重试');
         }
         return { record, photos };
       },

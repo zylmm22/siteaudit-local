@@ -38,6 +38,9 @@ def test_get_current_wifi_info_parses_chinese_netsh_output(monkeypatch):
         "    密码                 : CCMP\r\n"
     ).encode("gbk")
     monkeypatch.setattr(network.os, "name", "nt")
+    # 复现 GitHub Actions windows-latest 的非中文区域：首选编码为 cp1252（单字节编码
+    # 会把 GBK 中文误解码成乱码却不抛异常），仍必须正确识别中文“身份验证”字段。
+    monkeypatch.setattr(network.locale, "getpreferredencoding", lambda *a, **k: "cp1252")
     monkeypatch.setattr(network.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=sample))
     info = network.get_current_wifi_info()
     assert info["available"] is True

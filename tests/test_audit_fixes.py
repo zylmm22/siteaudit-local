@@ -77,7 +77,6 @@ def test_fix1_ai_analyze_preserves_edits_during_inference(storage, mini_template
 def test_fix2_mobile_sync_preserves_pc_rectification_review_and_photo_files(storage, mini_template, sample_photo_bytes):
     rid = "GCJL-2026-502"
     pc_base = _make_saved_record(storage, mini_template, rid=rid, fail_sub=0)
-    nc_id = pc_base["nc_records"][0]["nc_id"]
     # 手机拉取时的旧快照
     phone_snapshot = copy.deepcopy(pc_base)
 
@@ -200,12 +199,15 @@ def test_fix4_lan_token_required_and_origin_checked(client):
         files={"file": ("a.json", b"{}", "application/json")},
     )
     assert bad_origin.status_code == 403 and bad_origin.json()["code"] == "origin_forbidden"
-    # 通配 CORS 不再对任意外网 Origin 返回 *
+    # CORS 不再信任任意私网来源：跨主机 Origin 一律 403
     r_cors = client.get("/api/records", headers={"Origin": "https://evil.example.com"})
     assert r_cors.status_code == 403
-    r_local_cors = client.get("/api/records", headers={"Origin": "http://192.168.1.20:8000"})
-    assert r_local_cors.status_code == 200
-    assert r_local_cors.headers.get("access-control-allow-origin") != "*"
+    r_cross_host = client.get("/api/records", headers={"Origin": "http://192.168.1.20:8000"})
+    assert r_cross_host.status_code == 403 and r_cross_host.json()["code"] == "origin_forbidden"
+    # 同源 Origin 正常放行，且 CORS 头只回显该确切来源
+    r_same_origin = client.get("/api/records", headers={"Origin": "http://testserver"})
+    assert r_same_origin.status_code == 200
+    assert r_same_origin.headers.get("access-control-allow-origin") == "http://testserver"
 
 
 # --------------------------------------------------------------------------- #5 CA 重建与密钥错配自动重签
@@ -456,7 +458,7 @@ def test_fix12_import_copies_referenced_photo_and_delete_cleans_exports(storage,
     from services.archive import import_archive_bytes
 
     rid_a, rid_b = "GCJL-2026-510", "GCJL-2026-511"
-    rec_a = _make_saved_record(storage, mini_template, rid=rid_a)
+    _make_saved_record(storage, mini_template, rid=rid_a)
     rec_b = _make_saved_record(storage, mini_template, rid=rid_b)
     ph_a = storage.save_image(rid_a, sample_photo_bytes, "a.jpg")
 
@@ -474,51 +476,6 @@ def test_fix12_import_copies_referenced_photo_and_delete_cleans_exports(storage,
     storage.delete_record(rid_a)
     assert not exp_a.exists()
     assert (storage.root / path_b).is_file()
-
-
-# --------------------------------------------------------------------------- #13 供方调查表 PDF 回退解析
-def test_fix13_supplier_survey_pdf_fallback_parse():
-    from services.parsers import parse_template_file
-
-    pdf = Path("检查表样式/供方调查表（通用）.pdf")
-    if not pdf.is_file():
-        pytest.skip("缺少供方调查表（通用）.pdf 样例")
-    res = parse_template_file(pdf.name, pdf.read_bytes())
-    assert len(res["items"]) == 46
-    assert [it["item_no"] for it in res["items"]] == list(range(1, 47))
-    assert all(it["max_score"] == 4 for it in res["items"])
-    assert sum(it["max_score"] for it in res["items"]) == 184
-    assert all(it["sub_items"] for it in res["items"])
-    assert any("供方调查" in w for w in res["warnings"])
-    assert "有限公司" not in res["name"]
-
-
-# --------------------------------------------------------------------------- #14 整改页只恢复已修改草稿
-def test_fix14_rectify_template_draft_restores_only_touched():
-    html = Path("templates/rectify_template.html").read_text(encoding="utf-8")
-    start = html.index("function restoreDraft()")
-    block = html[start : start + 900]
-    assert "if (!touched" in block
-    assert "state.touched[id] = true" in block
-
-
-# --------------------------------------------------------------------------- #16 记录摘要缓存按 mtime 失效且列表不返回大字段
-def test_fix16_list_record_summaries_cache_and_invalidation(client, mini_template):
-    tpl = client.post("/api/templates", json=mini_template).json()
-    rec = client.post("/api/records", json={"template_id": tpl["template_id"], "title_prefix": "缓存测试", "check_date": "2026-04-10"}).json()
-    rid = rec["meta"]["record_id"]
-    storage = client.app.state.storage
-
-    s1 = storage.list_record_summaries()
-    assert s1[0]["record_id"] == rid and "checklist_items" not in s1[0] and "signature_images" not in s1[0]
-    # 修改记录后 mtime 变化 -> 缓存失效，摘要反映新值
-    rec["checklist_items"][0]["score"] = 5
-    r = client.put(f"/api/records/{rid}", json=rec)
-    assert r.status_code == 200
-    s2 = client.get("/api/records").json()["records"]
-    assert s2[0]["total_score"] == 5
-    info = client.get("/api/system/info").json()
-    assert info["counts"] == {"templates": 1, "records": 1}
 
 
 # --------------------------------------------------------------------------- #13 供方调查表 PDF 回退解析

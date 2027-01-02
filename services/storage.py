@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import os
@@ -26,7 +27,7 @@ from urllib.parse import quote
 
 from PIL import Image, ImageOps
 
-from config import ALLOWED_IMAGE_FORMATS
+from config import ALLOWED_IMAGE_FORMATS, MAX_PHOTO_UPLOAD
 from services.errors import ConflictError, NotFoundError, ServiceError, ValidationError
 
 ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,80}$")
@@ -106,14 +107,27 @@ class Storage:
             raise NotFoundError(f"检查表模板不存在：{template_id}")
         return _read_json(path)
 
-    def save_template(self, template: dict) -> dict:
+    def save_template(self, template: dict, expected_revision: int | None = None) -> dict:
         template_id = validate_id(template["template_id"], "模板 ID")
         template = dict(template)
-        existing = self.templates_dir / f"{template_id}.json"
-        template.setdefault("created_at", now_iso())
-        template["updated_at"] = now_iso()
-        _atomic_write_json(existing, template)
-        return template
+        with self._write_lock:
+            existing = self.templates_dir / f"{template_id}.json"
+            cur_rev = 0
+            if existing.exists():
+                try:
+                    cur_rev = int(_read_json(existing).get("revision") or 0)
+                except (OSError, ValueError, TypeError):
+                    cur_rev = 0
+                if expected_revision is not None and cur_rev != int(expected_revision):
+                    raise ConflictError(
+                        "检查表模板已被其他窗口或标签页更新，请关闭编辑后重新加载最新模板，或另存为新模板。",
+                        "template_revision_conflict",
+                    )
+            template.setdefault("created_at", now_iso())
+            template["updated_at"] = now_iso()
+            template["revision"] = cur_rev + 1
+            _atomic_write_json(existing, template)
+            return template
 
     def delete_template(self, template_id: str) -> None:
         template_id = validate_id(template_id, "模板 ID")
@@ -263,10 +277,20 @@ class Storage:
         record_id = validate_id(record_id, "记录编号")
         if not data:
             raise ServiceError("图片内容为空。", 422, "invalid_image")
+        if len(data) > MAX_PHOTO_UPLOAD:
+            raise ServiceError(
+                f"单张图片过大，上限为 {MAX_PHOTO_UPLOAD // 1024 // 1024}MB。",
+                413,
+                "photo_too_large",
+            )
         try:
             with Image.open(BytesIO(data)) as probe:
                 fmt = (probe.format or "").upper()
+                if int(getattr(probe, "width", 0) or 0) * int(getattr(probe, "height", 0) or 0) > 80_000_000:
+                    raise ServiceError("图片像素尺寸过大（上限约 8000 万像素），请压缩后再上传。", 413, "photo_too_large")
                 probe.verify()
+        except ServiceError:
+            raise
         except Exception as exc:  # Pillow 对损坏文件会抛出多种异常
             raise ServiceError("上传的文件不是有效图片，或图片已损坏。", 422, "invalid_image") from exc
         if fmt not in ALLOWED_IMAGE_FORMATS:
@@ -287,11 +311,22 @@ class Storage:
         }
 
     def resolve_photo_path(self, photo_or_path: str | dict) -> Path:
+        """把照片元数据解析为 data/images 内的真实文件路径。
+
+        只允许 ``images/...`` 下的相对路径；绝对路径、盘符、``..`` 与符号链接逃逸一律拒绝。
+        导出、AI 识图、离线任务等所有读取照片的入口都经由此处，不能读取 auth_token.txt、
+        证书私钥或 data/ 下的其他文件。
+        """
         rel = photo_or_path.get("path", "") if isinstance(photo_or_path, dict) else str(photo_or_path or "")
-        rel = rel.replace("\\", "/").lstrip("/")
+        rel = rel.replace("\\", "/").strip()
+        if not rel or rel.startswith("/") or re.match(r"^[A-Za-z]:", rel):
+            raise ValidationError("图片路径不合法。")
+        parts = rel.split("/")
+        if any(part in ("", ".", "..") for part in parts) or parts[0] != "images":
+            raise ValidationError("图片路径不合法。")
+        images_root = self.images_dir.resolve()
         candidate = (self.root / rel).resolve()
-        root = self.root.resolve()
-        if candidate != root and root not in candidate.parents:
+        if candidate == images_root or images_root not in candidate.parents:
             raise ValidationError("图片路径越界。")
         return candidate
 
@@ -379,6 +414,56 @@ class Storage:
         folder = self.exports_dir / record_id
         folder.mkdir(parents=True, exist_ok=True)
         return folder
+
+
+_SAFE_IMAGE_DATA_URL_RE = re.compile(
+    r"^data:image/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/]+={0,2})$"
+)
+_SIGNATURE_MAX_BYTES = 2 * 1024 * 1024
+
+
+def is_safe_image_data_url(value: Any) -> bool:
+    """结构化校验图片 data URL：限定栅格 MIME + 纯 Base64 字符集，杜绝属性/标签逃逸。
+
+    仅做语法层校验（不解码），供规范化高频调用；需要确认字节确实是图片时使用
+    ``validate_signature_data_url``。
+    """
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if len(text) > _SIGNATURE_MAX_BYTES * 2:
+        return False
+    return bool(_SAFE_IMAGE_DATA_URL_RE.match(text))
+
+
+def validate_signature_data_url(value: Any, *, max_bytes: int = _SIGNATURE_MAX_BYTES) -> str:
+    """严格校验电子签名 data URL：安全结构 + Base64 解码 + Pillow 实际图片校验。
+
+    仅接受 PNG / JPEG / WEBP 栅格图；SVG、HTML 或任意伪装成 image/* 的字节都会被拒绝。
+    """
+    if not isinstance(value, str):
+        raise ValidationError("签名图片格式不正确。")
+    text = value.strip()
+    match = _SAFE_IMAGE_DATA_URL_RE.match(text)
+    if not match:
+        raise ValidationError("签名图片必须是 PNG / JPEG / WEBP 的 Base64 data URL。")
+    if len(text) > max_bytes * 2:
+        raise ValidationError("签名图片过大（上限 2MB）。")
+    try:
+        raw = base64.b64decode(match.group(2), validate=True)
+    except Exception as exc:
+        raise ValidationError("签名图片 base64 解码失败。") from exc
+    if not raw or len(raw) > max_bytes:
+        raise ValidationError("签名图片过大（上限 2MB）。")
+    try:
+        with Image.open(BytesIO(raw)) as probe:
+            fmt = (probe.format or "").upper()
+            probe.verify()
+    except Exception as exc:
+        raise ValidationError("签名图片不是有效图片或已损坏。") from exc
+    if fmt not in ("PNG", "JPEG", "WEBP"):
+        raise ValidationError("签名图片格式不受支持（仅支持 PNG / JPEG / WEBP）。")
+    return text
 
 
 def decode_data_url(data_url: str) -> tuple[str, bytes]:
