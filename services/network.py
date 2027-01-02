@@ -242,12 +242,23 @@ def detect_bind_scope(port: int) -> str:
 
 
 def _decode_console(raw: bytes) -> str:
-    """解码 Windows 控制台命令输出（中文系统可能是 GBK/CP936，也可能是 UTF-8）。"""
-    for enc in ("utf-8", locale.getpreferredencoding(False), "gbk", "cp936"):
+    """解码 Windows 控制台命令输出（中文系统可能是 GBK/CP936，也可能是 UTF-8）。
+
+    注意：不能把 locale.getpreferredencoding() 放在 GBK 之前——CI/非中文 Windows 上它可能是
+    cp1252 等单字节编码，对任意 GBK 字节都会“成功”解码成乱码，导致“身份验证”等中文字段
+    匹配失败。这里优先尝试 UTF-8 与中文 OEM 编码，最后才回退到系统区域编码。
+    """
+    for enc in ("utf-8-sig", "utf-8", "gbk", "cp936"):
         try:
             return raw.decode(enc)
-        except Exception:
+        except (UnicodeDecodeError, LookupError):
             continue
+    preferred = locale.getpreferredencoding(False)
+    if preferred and preferred.lower() not in ("utf-8", "utf-8-sig", "gbk", "cp936"):
+        try:
+            return raw.decode(preferred)
+        except (UnicodeDecodeError, LookupError):
+            pass
     return raw.decode("utf-8", errors="replace")
 
 
