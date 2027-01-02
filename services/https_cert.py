@@ -303,10 +303,3 @@ def _ensure_cert_locked(
         "dns_names": dns_names,
         "ips": ips,
     }
-
-
-def cert_fingerprint(cert_path: str | Path) -> str:
-    cert = _load_cert(Path(cert_path))
-    if cert is None:
-        return ""
-    return cert.fingerprint(hashes.SHA256()).hex(":").upper()

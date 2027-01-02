@@ -6,7 +6,7 @@ UnicodeEncodeError while printing Chinese status text. stdout/stderr are also
 reconfigured to UTF-8 with replacement as a defensive fallback for paths.
 
 Usage:
-    python scripts/check_test_results.py pytest-results.xml --min-passed 97 --max-skipped 50
+    python scripts/check_test_results.py pytest-results.xml --min-passed 147 --max-skipped 2
 """
 from __future__ import annotations
 
@@ -41,8 +41,8 @@ def main(argv: list[str] | None = None) -> int:
     _configure_stdio()
     parser = argparse.ArgumentParser(description="Check pytest pass/skip baseline from JUnit XML")
     parser.add_argument("junit_xml", type=Path)
-    parser.add_argument("--min-passed", type=int, default=97)
-    parser.add_argument("--max-skipped", type=int, default=50)
+    parser.add_argument("--min-passed", type=int, default=147)
+    parser.add_argument("--max-skipped", type=int, default=2)
     args = parser.parse_args(argv)
     if not args.junit_xml.is_file():
         print(f"[FAIL] pytest result file not found: {args.junit_xml}")

@@ -5,10 +5,11 @@ import ssl
 from datetime import timezone
 
 from cryptography import x509
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
-from services.https_cert import cert_fingerprint, ensure_cert
+from services.https_cert import ensure_cert
 
 
 def _not_after(cert):
@@ -46,7 +47,7 @@ def test_ensure_cert_generates_ca_and_leaf_with_sans(tmp_path):
     # 可被 OpenSSL 上下文加载
     ctx = ssl.create_default_context(cafile=str(info["ca_cert"]))
     ctx.load_cert_chain(str(info["server_cert"]), str(info["server_key"]))
-    assert cert_fingerprint(info["server_cert"]).count(":") > 10
+    assert leaf.fingerprint(hashes.SHA256()).hex(":").upper().count(":") > 10
 
 
 def test_ensure_cert_reuses_ca_and_rotates_leaf_for_new_ip(tmp_path):

@@ -248,7 +248,7 @@ try {
     const rec = JSON.parse(await window.__lastBlob.text());
     const withData = rec.nc_records.find((n) => (n.photos_before || []).some((p) => p.data));
     return {
-      enabled, origImg, leader: rec.meta.signature_images.leader[0], leaderNames: rec.meta.signatures.leader, baseline: rec.meta.signature_baseline,
+      enabled, origImg, leader: Array.isArray(rec.meta.signature_images.leader) ? rec.meta.signature_images.leader[0] : rec.meta.signature_images.leader, leaderNames: rec.meta.signatures.leader, baseline: rec.meta.signature_baseline,
       ncCount: rec.nc_records.length, photoJpeg: !!(withData && withData.photos_before[0].data.indexOf(${JSON.stringify(JPEG_PREFIX)}) === 0),
       hasSigImages: 'signature_images' in rec.meta,
     };

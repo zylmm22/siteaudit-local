@@ -133,7 +133,8 @@ def _legacy_role_entries(source: dict, role: str) -> list[dict[str, str]]:
     sig_val = _text(raw_sigs.get(role))
     images = signature_image_list(raw_imgs.get(role))
     if _is_signature_image(sig_val):
-        if not any(_is_signature_image(img) for img in images):
+        # 旧客户端把唯一签名图写在 signatures[role]；与 signature_images 不一致时视为现场重签，以它为准。
+        if not any(_is_signature_image(img) for img in images) or sig_val.strip() not in {img.strip() for img in images}:
             images = [sig_val]
         sig_val = ""
     names = signature_name_list(sig_val)

@@ -48,6 +48,16 @@ assert.equal(SA.ensureSigners, CORE.ensureSigners);
 assert.equal(SA.nextNcId, CORE.nextNcId);
 assert.equal(SA.isSignatureImage('data:' + 'image/png;base64,QUJD" onerror="x'), false);
 
+// 标题规则：唯一实现在 audit-core.js，PC 与手机只做委托（与 services/title_rules.py 一致）
+assert.equal(SA.composeTitle, CORE.composeTitle);
+assert.equal(CORE.composeTitle('精密加工一工序', '过程监督检查记录', ''), '精密加工一工序过程监督检查记录');
+assert.equal(CORE.composeTitle('品质部', '过程监督检查记录', ''), '品质部过程监督检查记录');
+assert.equal(CORE.composeTitle('精密加工一', '过程监督检查记录', ''), '精密加工一工序/部门过程监督检查记录');
+assert.equal(CORE.composeTitle('勤宇', '供方调查表', ''), '勤宇 - 供方调查表');
+assert.equal(CORE.composeTitle('勤宇', '供方调查表', '{name}供方调查表'), '勤宇供方调查表');
+load('static/mobile/mobile-utils.js');
+assert.equal(window.SiteAuditMobile.buildTitle, CORE.composeTitle);
+
 // record-editor 主体 + AI/手机联动混入：方法在 app 挂载前全部装配
 load('static/js/components/record-editor.js');
 load('static/js/components/record-editor-ai.js');

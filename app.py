@@ -78,6 +78,23 @@ from services.title_rules import default_title_template, is_process_template, no
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # 手动创建手机链接时允许的主机名（RFC 1123 标签，可带点分域名或单标签主机名）
 _MANUAL_HOST_RE = re.compile(r"^(?=.{1,253}$)(?!-)[A-Za-z0-9-]{1,63}(?<!-)(?:\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*$")
+_BIND_SCOPE_CACHE: dict[tuple[int, int], tuple[float, str]] = {}
+_BIND_SCOPE_TTL = 5.0
+
+
+def _cached_bind_scope(port: int) -> str:
+    """手机链接弹窗每 3 秒轮询一次：监听范围检测会遍历系统 TCP 连接，结果缓存 5 秒。"""
+    import time
+
+    fn = detect_bind_scope
+    key = (int(port), id(fn))
+    now = time.monotonic()
+    hit = _BIND_SCOPE_CACHE.get(key)
+    if hit is not None and now - hit[0] < _BIND_SCOPE_TTL:
+        return hit[1]
+    scope = fn(port)
+    _BIND_SCOPE_CACHE[key] = (now, scope)
+    return scope
 
 
 def _normalize_manual_host(raw: str) -> dict[str, Any]:
@@ -158,6 +175,15 @@ def _unlink_file_quietly(path: Path) -> None:
         pass
 
 
+def _save_incoming_record(storage: Storage, record_id: str, payload: dict[str, Any], expected_rev: int | None) -> dict:
+    """在工作线程内完成整记录覆盖保存（写锁只在线程池里等待，不阻塞事件循环）。"""
+    with storage._write_lock:
+        existing = storage.get_record(record_id)
+        payload["meta"]["created_at"] = existing.get("meta", {}).get("created_at") or payload["meta"].get("created_at")
+        record = normalize_record(payload)
+        return storage.save_record(record, expected_revision=expected_rev)
+
+
 def _enrich_template(template: dict) -> dict:
     items = template.get("items", [])
     enriched = dict(template)
@@ -218,11 +244,11 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
 
     @app.exception_handler(Exception)
     async def handle_unexpected_error(_: Request, exc: Exception):
-        # 本地工具：把异常摘要返回给前端，同时打印完整堆栈到控制台便于排查
+        # 完整堆栈只打印到本机控制台，响应里不暴露内部路径或第三方库报错
         import traceback
 
         traceback.print_exc()
-        return JSONResponse(status_code=500, content={"detail": f"服务器内部错误：{exc}", "code": "internal_error"})
+        return JSONResponse(status_code=500, content={"detail": "服务器内部错误，请查看本机服务窗口的控制台日志。", "code": "internal_error"})
 
     # ------------------------------------------------------------------ 静态资源
     class _NoCacheStaticFiles(StaticFiles):
@@ -383,33 +409,34 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
         return {"record_id": storage.next_record_id(year)}
 
     @app.post("/api/records", tags=["检查记录"])
-    async def create_record(req: RecordCreateRequest):
+    def create_record(req: RecordCreateRequest):
         template = storage.get_template(req.template_id)
         check_date = (req.check_date or "").strip()
         if check_date and not DATE_PATTERN.match(check_date):
             raise ValidationError("检查日期格式应为 YYYY-MM-DD。")
         year = int(check_date[:4]) if check_date else None
-        record_id = storage.next_record_id(year)
-        record = create_record_from_template(
-            template,
-            record_id=record_id,
-            title_prefix=req.title_prefix,
-            check_date=check_date or None,
-            prev_record_id=req.prev_record_id or "",
-            prev_unclosed_ncs=req.prev_unclosed_ncs or [],
-            document_title=req.document_title or "",
-        )
-        return storage.save_record(record)
+        with storage._write_lock:
+            record_id = storage.next_record_id(year)
+            record = create_record_from_template(
+                template,
+                record_id=record_id,
+                title_prefix=req.title_prefix,
+                check_date=check_date or None,
+                prev_record_id=req.prev_record_id or "",
+                prev_unclosed_ncs=req.prev_unclosed_ncs or [],
+                document_title=req.document_title or "",
+            )
+            return storage.save_record(record)
 
     @app.post("/api/records/import", tags=["检查记录"])
     async def import_record(file: UploadFile = File(...), overwrite: bool = Form(False)):
         data = await _read_upload(file, MAX_ARCHIVE_UPLOAD, "归档文件")
-        return import_archive_bytes(data, file.filename or "archive.json", storage, overwrite=overwrite)
+        return await run_in_threadpool(import_archive_bytes, data, file.filename or "archive.json", storage, overwrite)
 
     @app.post("/api/records/parse-archive", tags=["检查记录"])
     async def parse_archive(file: UploadFile = File(...)):
         data = await _read_upload(file, MAX_ARCHIVE_UPLOAD, "上期归档文件")
-        return parse_archive_preview(data, file.filename or "archive.json")
+        return await run_in_threadpool(parse_archive_preview, data, file.filename or "archive.json")
 
     @app.get("/api/records/{record_id}", tags=["检查记录"])
     async def get_record(record_id: str):
@@ -430,11 +457,7 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             except (TypeError, ValueError) as exc:
                 raise ValidationError("meta.revision 格式不正确。") from exc
         payload["meta"]["record_id"] = record_id
-        with storage._write_lock:
-            existing = storage.get_record(record_id)
-            payload["meta"]["created_at"] = existing.get("meta", {}).get("created_at") or payload["meta"].get("created_at")
-            record = normalize_record(payload)
-            return storage.save_record(record, expected_revision=expected_rev)
+        return await run_in_threadpool(_save_incoming_record, storage, record_id, payload, expected_rev)
 
     @app.delete("/api/records/{record_id}", tags=["检查记录"])
     async def delete_record(record_id: str):
@@ -577,8 +600,8 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
 
         # 判断实际监听范围：若服务只绑定 127.0.0.1（例如用 uvicorn --host 127.0.0.1 启动），
         # 任何局域网 IP 都不可达，必须明确提示改用 start.bat，而不是继续展示一个打不开的二维码。
-        http_scope = detect_bind_scope(http_port)
-        https_scope = detect_bind_scope(https_port) if https_available else "unknown"
+        http_scope = _cached_bind_scope(http_port)
+        https_scope = _cached_bind_scope(https_port) if https_available else "unknown"
         http_lan_ok = http_scope != "loopback"
         https_lan_ok = bool(https_available) and https_scope != "loopback"
         loopback_only = not http_lan_ok and not https_lan_ok
@@ -839,15 +862,15 @@ def create_app(data_dir: str | Path | None = None) -> FastAPI:
             data = await _read_upload(file, MAX_MOBILE_UPLOAD, "手机数据包")
             fname = (file.filename or "").lower()
             if fname.endswith(".zip"):
-                rec, action = sync_mobile_zip(data, storage)
+                rec, action = await run_in_threadpool(sync_mobile_zip, data, storage)
             elif fname.endswith(".json"):
                 img_list = await _collect_form_images(images)
-                rec, action = sync_mobile_form(data, img_list, storage)
+                rec, action = await run_in_threadpool(sync_mobile_form, data, img_list, storage)
             else:
                 raise ValidationError("仅支持 .zip 数据包，或 .json 记录配合 images 图片表单。")
         elif record is not None and record.strip():
             img_list = await _collect_form_images(images)
-            rec, action = sync_mobile_form(record, img_list, storage)
+            rec, action = await run_in_threadpool(sync_mobile_form, record, img_list, storage)
         else:
             raise ValidationError("请上传 .zip 数据包，或提交 record（JSON 字符串）与 images 图片。")
         return sync_result_payload(rec, action)
